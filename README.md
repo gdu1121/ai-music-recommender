@@ -11,7 +11,7 @@ Request access from the [Music4All website](https://sites.google.com/view/contac
 
 ### Music4All-Onion (15 GB)
 
-Run [download_music4all_onion.ipynb](download_music4all_onion.ipynb). It automatically downloads the files we use from [Zenodo](https://zenodo.org/records/15394646) and extracts them to `datasets/music4all-onion`:
+Run [data/download_music4all_onion.ipynb](data/download_music4all_onion.ipynb). It automatically downloads the files we use from [Zenodo](https://zenodo.org/records/15394646) and extracts them to `datasets/music4all-onion`:
 
 - `userid_trackid_count`, `userid_trackid_timestamp`
 - `id_musicnn`, `id_mfcc_stats`, `id_essentia`
@@ -20,3 +20,16 @@ Run [download_music4all_onion.ipynb](download_music4all_onion.ipynb). It automat
 It also downloads the dataset's own `README.md`, which describes every feature file.
 
 (`userid_trackid_timestamp.tsv` is ~11 GB; set `INCLUDE_TIMESTAMPS = False` in the notebook to skip it).
+
+## Project layout
+
+| Folder | Feature |
+| --- | --- |
+| `data/` | Dataset download notebook |
+| `cnn/` | CNN audio model; saves its model, embeddings, similarity matrix and processed catalog here (read by other features) |
+| `collaborative_filtering/` | Collaborative filtering |
+| `sequential/` | LSTM sequence modeling |
+| `rlhf/` | RLHF / feedback-based reranking demo |
+| `evaluation/` | Evaluation metrics and demo |
+| `docs/` | Proposal, feedback, architecture diagram |
+| `datasets/` | Raw datasets (gitignored) |
