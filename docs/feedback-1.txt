@@ -1,3 +1,9 @@
+Milestone 2: 11/7
+
+Good progress report. . For your motivation and demo you can play a couple of samples of audio so the audience can connect to the challenge and know this is relevant for real audio.
+
+Also find related work in published literature to serve as a baseline for comparison for some, if not some parts of the algorithmic performance.
+
 General Notes for all teams:
 
  
@@ -42,7 +48,6 @@ Project specific comments are below:
         Consider the comments of industry visitors.
         I suggest a reproducible hybrid recommender  that uses CNN or RNN/LSTM with a clearly defined feedback-learning experiment may be more viable.
         Also you might want to look at RLHF (Reinforcement Learning from Human Feedback), a core component of LLM post-training if explicit user preferences can be collected as pairwise song rankings and used to train a reward or preference model that improves recommendations.
-    Will connect you all to Prof. Thais on evaluation and benchmark questions.
     Evaluation: suggest  controlled ablation experiments should measure the incremental benefit of audio features, listening sequences, and feedback-driven adaptation.
 
  

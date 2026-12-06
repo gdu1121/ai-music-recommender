@@ -25,11 +25,10 @@ It also downloads the dataset's own `README.md`, which describes every feature f
 
 | Folder | Feature |
 | --- | --- |
-| `data/` | Dataset download notebook |
-| `cnn/` | CNN audio model; saves its model, embeddings, similarity matrix and processed catalog here (read by other features) |
+| `data/` | Notebook for downloading datasets |
+| `cnn/` | CNN audio model, embeddings, similarity matrix and processed catalog |
 | `collaborative_filtering/` | Collaborative filtering |
-| `sequential/` | LSTM sequence modeling |
+| `evaluation/` | Evaluation metrics for each baseline & model |
 | `rlhf/` | RLHF / feedback-based reranking demo |
-| `evaluation/` | Evaluation metrics and demo |
+| `sequential/` | LSTM sequence modeling |
 | `docs/` | Proposal, feedback, architecture diagram |
-| `datasets/` | Raw datasets (gitignored) |
