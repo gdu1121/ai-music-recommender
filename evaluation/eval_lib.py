@@ -1,0 +1,586 @@
+"""Shared evaluation library for the music recommender.
+
+Every number that goes into the report should come from here, so all models are
+compared on the same users, the same split and the same metrics.
+
+Protocol
+--------
+- Data: a random sample of Music4All-Onion users and their timestamped listens.
+- Candidate set: the N most-listened songs among the sampled users.
+- Each user's distinct songs, in order of first listen, are split by time into
+  train (70%), validation (10%) and test (20%).
+- Stage "val":  models see train,       are scored on val songs  (use for tuning).
+- Stage "test": models see train + val, are scored on test songs (report once).
+- A song counts as a hit only if it is in the target period; songs already in the
+  history are never recommended.
+
+Model interface (what teammates provide)
+----------------------------------------
+    fit(histories: list[list[int]], n_items: int) -> scorer
+    scorer(history: list[int]) -> np.ndarray of shape (n_items,)
+
+`histories` are every user's ordered item ids for the stage (train, or train+val).
+Items are integer ids 0..n_items-1; `data.items[i]` is the Onion track id of item i.
+
+Typical use (from a notebook in a subfolder, first: sys.path.insert(0, "..") )
+-----------
+    python evaluation/eval_lib.py [seed]     # baseline ablation, saves evaluation/results/
+
+    from evaluation import eval_lib as ev
+    data = ev.build_dataset(seed=0)
+    fits = {"CF": ev.itemknn_fit, "Audio": ev.audio_fit(ev.load_musicnn(data.items)),
+            "Seq": ev.transition_fit}
+    table, per_user = ev.run_ablation(fits, data)
+"""
+
+from __future__ import annotations
+
+import itertools
+import pickle
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+Scorer = Callable[[list[int]], np.ndarray]
+Fit = Callable[[list[list[int]], int], Scorer]
+
+# --------------------------------------------------------------------------- paths
+
+def _find_root() -> Path:
+    here = Path(__file__).resolve().parent
+    for p in [Path.cwd(), *Path.cwd().parents, here, *here.parents]:
+        if (p / "datasets").exists():
+            return p
+    return here.parent
+
+
+ROOT = _find_root()
+ONION = ROOT / "datasets" / "music4all-onion"
+M4A = ROOT / "datasets" / "music4all"
+CACHE = ROOT / "datasets" / "cache"
+RESULTS = ROOT / "evaluation" / "results"
+
+DEFAULT_KS = (5, 10, 20)
+MAIN_METRIC = "NDCG@10"
+
+
+# --------------------------------------------------------------------------- data
+
+def load_listens(seed: int = 0, n_users: int = 4000) -> pd.DataFrame:
+    """Listening events for a random sample of Onion users (cached after first run).
+
+    The first run scans the 11 GB timestamp file and takes several minutes.
+    """
+    CACHE.mkdir(parents=True, exist_ok=True)
+    cache_file = CACHE / f"listens_seed{seed}_{n_users}.pkl"
+    if cache_file.exists():
+        return pd.read_pickle(cache_file)
+
+    wanted = set(np.random.default_rng(seed).choice(125_000, n_users, replace=False))
+    parts = []
+    for chunk in pd.read_csv(
+        ONION / "userid_trackid_timestamp.tsv", sep="\t", chunksize=5_000_000,
+        dtype={"user_id": "int32", "track_id": "string"},
+    ):
+        parts.append(chunk[chunk["user_id"].isin(wanted)])
+    listens = pd.concat(parts, ignore_index=True)
+    listens["timestamp"] = pd.to_datetime(listens["timestamp"])
+    listens.to_pickle(cache_file)
+    return listens
+
+
+@dataclass
+class Dataset:
+    """A frozen split. Index i in train/val/test is the same user everywhere."""
+
+    items: list[str]              # item id -> Onion track id
+    users: list[int]              # row -> Onion user id
+    train: list[list[int]]
+    val: list[list[int]]
+    test: list[list[int]]
+    config: dict = field(default_factory=dict)
+
+    @property
+    def n_items(self) -> int:
+        return len(self.items)
+
+    def stage(self, name: str) -> tuple[list[list[int]], list[set[int]]]:
+        """(histories, targets) for 'val' or 'test'."""
+        if name == "val":
+            return self.train, [set(v) for v in self.val]
+        if name == "test":
+            return [t + v for t, v in zip(self.train, self.val)], [set(t) for t in self.test]
+        raise ValueError(f"stage must be 'val' or 'test', got {name!r}")
+
+
+def build_dataset(
+    seed: int = 0,
+    n_users: int = 4000,
+    n_items: int = 3000,
+    min_unique: int = 30,
+    max_unique: int = 100,
+    frac: tuple[float, float] = (0.7, 0.1),
+    item_filter: list[str] | None = None,
+    name: str | None = None,
+    use_cache: bool = True,
+) -> Dataset:
+    """Sample users, choose the candidate songs and split each user by time.
+
+    item_filter: optional list of track ids to restrict candidates to (e.g. songs that
+    have CNN embeddings). Give such a split its own `name` so the cache doesn't clash.
+    """
+    config = dict(seed=seed, n_users=n_users, n_items=n_items, min_unique=min_unique,
+                  max_unique=max_unique, frac=frac, filtered=item_filter is not None)
+    name = name or f"split_seed{seed}_{n_users}u_{n_items}i"
+    cache_file = CACHE / f"{name}.pkl"
+    if use_cache and cache_file.exists():
+        data = load_dataset(cache_file)
+        if data.config == config:
+            return data
+
+    listens = load_listens(seed, n_users).sort_values(["user_id", "timestamp"])
+    first = listens.drop_duplicates(["user_id", "track_id"])
+    if item_filter is not None:
+        first = first[first["track_id"].isin(set(item_filter))]
+
+    items = first["track_id"].value_counts().head(n_items).index.tolist()
+    index = {t: i for i, t in enumerate(items)}
+    first = first[first["track_id"].isin(index)].copy()
+    first["item"] = first["track_id"].map(index).astype(int)
+
+    users, train, val, test = [], [], [], []
+    for user, seq in first.groupby("user_id", sort=True)["item"]:
+        seq = seq.tolist()[-max_unique:]
+        if len(seq) < min_unique:
+            continue
+        a = int(len(seq) * frac[0])
+        b = int(len(seq) * (frac[0] + frac[1]))
+        users.append(int(user))
+        train.append(seq[:a])
+        val.append(seq[a:b])
+        test.append(seq[b:])
+
+    data = Dataset(items, users, train, val, test, config)
+    save_dataset(data, cache_file)
+    return data
+
+
+def save_dataset(data: Dataset, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        pickle.dump(data.__dict__, f)
+
+
+def load_dataset(path: Path) -> Dataset:
+    with open(path, "rb") as f:
+        return Dataset(**pickle.load(f))
+
+
+def load_musicnn(items: list[str]) -> np.ndarray:
+    """Standardised musicnn embeddings, one row per item."""
+    emb = pd.read_csv(ONION / "id_musicnn.tsv", sep="\t", index_col="id").reindex(items)
+    if emb.isna().any().any():
+        raise ValueError(f"{int(emb.isna().any(axis=1).sum())} items have no musicnn embedding")
+    x = emb.to_numpy(dtype=np.float32)
+    return (x - x.mean(axis=0)) / (x.std(axis=0) + 1e-8)
+
+
+def load_names(items: list[str]) -> list[str]:
+    """'Artist - Song' for each item, or the track id if Music4All isn't available."""
+    try:
+        info = pd.read_csv(M4A / "id_information.csv", sep="\t", index_col="id").reindex(items)
+        return (info["artist"] + " - " + info["song"]).fillna("?").tolist()
+    except FileNotFoundError:
+        return list(items)
+
+
+# --------------------------------------------------------------------------- baseline models
+
+def _interaction_matrix(histories: list[list[int]], n_items: int) -> np.ndarray:
+    X = np.zeros((len(histories), n_items), dtype=np.float32)
+    for u, h in enumerate(histories):
+        X[u, h] = 1
+    return X
+
+
+def random_fit(histories: list[list[int]], n_items: int, seed: int = 0) -> Scorer:
+    rng = np.random.default_rng(seed)
+    return lambda history: rng.random(n_items)
+
+
+def popularity_fit(histories: list[list[int]], n_items: int) -> Scorer:
+    counts = _interaction_matrix(histories, n_items).sum(axis=0)
+    return lambda history: counts
+
+
+def itemknn_fit(histories: list[list[int]], n_items: int) -> Scorer:
+    """Item-item collaborative filtering with cosine similarity."""
+    X = _interaction_matrix(histories, n_items)
+    norms = np.linalg.norm(X, axis=0) + 1e-9
+    sim = (X.T @ X) / np.outer(norms, norms)
+    np.fill_diagonal(sim, 0)
+    return lambda history: sim[history].sum(axis=0)
+
+
+def ease_fit(histories: list[list[int]], n_items: int, lam: float = 500.0) -> Scorer:
+    """EASE (Steck, WWW 2019): closed-form item-item linear autoencoder."""
+    X = _interaction_matrix(histories, n_items).astype(np.float64)
+    G = X.T @ X
+    G[np.diag_indices(n_items)] += lam
+    P = np.linalg.inv(G)
+    B = -P / np.diag(P)
+    B[np.diag_indices(n_items)] = 0
+    B = B.astype(np.float32)
+    return lambda history: B[history].sum(axis=0)
+
+
+def audio_fit(item_emb: np.ndarray) -> Fit:
+    """Content-based: cosine similarity to the mean embedding of the history."""
+    E = item_emb / (np.linalg.norm(item_emb, axis=1, keepdims=True) + 1e-9)
+
+    def fit(histories: list[list[int]], n_items: int) -> Scorer:
+        def score(history):
+            profile = E[history].mean(axis=0)
+            return E @ (profile / (np.linalg.norm(profile) + 1e-9))
+        return score
+    return fit
+
+
+def transition_fit(histories: list[list[int]], n_items: int,
+                   decay: float = 0.5, window: int = 3) -> Scorer:
+    """Stand-in for the LSTM: next-song transition counts from the last few songs."""
+    T = np.zeros((n_items, n_items), dtype=np.float32)
+    for h in histories:
+        for a, b in zip(h, h[1:]):
+            T[a, b] += 1
+
+    def score(history):
+        out = np.zeros(n_items, dtype=np.float32)
+        for lag, item in enumerate(reversed(history[-window:])):
+            out += (decay ** lag) * T[item]
+        return out
+    return score
+
+
+def with_params(fit: Callable, **params) -> Fit:
+    """Bind hyperparameters, e.g. with_params(ease_fit, lam=200)."""
+    return lambda histories, n_items: fit(histories, n_items, **params)
+
+
+def _minmax_rows(S: np.ndarray) -> np.ndarray:
+    lo = S.min(axis=1, keepdims=True)
+    rng = S.max(axis=1, keepdims=True) - lo
+    return np.divide(S - lo, rng, out=np.zeros_like(S), where=rng > 0)
+
+
+def hybrid_fit(fits: dict[str, Fit], weights: dict[str, float]) -> Fit:
+    """Weighted sum of per-user min-max normalised component scores."""
+    def fit(histories, n_items):
+        scorers = {k: fits[k](histories, n_items) for k in weights}
+
+        def score(history):
+            return sum(w * _minmax_rows(np.asarray(scorers[k](history), np.float32)[None])[0]
+                       for k, w in weights.items())
+        return score
+    return fit
+
+
+# --------------------------------------------------------------------------- scoring + metrics
+
+def score_matrix(scorer: Scorer, histories: list[list[int]], n_items: int) -> np.ndarray:
+    """Scores for every user, shape (n_users, n_items)."""
+    S = np.empty((len(histories), n_items), dtype=np.float32)
+    for u, h in enumerate(histories):
+        S[u] = scorer(h)
+    return S
+
+
+def top_k(S: np.ndarray, histories: list[list[int]], k: int) -> np.ndarray:
+    """Top-k items per user, excluding the user's history. Shape (n_users, k)."""
+    S = S.astype(np.float32, copy=True)
+    for u, h in enumerate(histories):
+        S[u, h] = -np.inf
+    part = np.argpartition(-S, k, axis=1)[:, :k]
+    order = np.argsort(-np.take_along_axis(S, part, axis=1), axis=1)
+    return np.take_along_axis(part, order, axis=1)
+
+
+def _discounts(k: int) -> np.ndarray:
+    return 1 / np.log2(np.arange(2, k + 2))
+
+
+def ranking_metrics(recs: np.ndarray, targets: list[set[int]],
+                    ks=DEFAULT_KS) -> pd.DataFrame:
+    """Per-user P@K, R@K, NDCG@K, Hit@K, MRR@K for each K."""
+    kmax = max(ks)
+    hits = np.array([[r in t for r in row[:kmax]] for row, t in zip(recs, targets)], dtype=float)
+    n_rel = np.array([len(t) for t in targets], dtype=float)
+    disc = _discounts(kmax)
+    first_hit = np.where(hits.any(axis=1), hits.argmax(axis=1), kmax)
+
+    out = {}
+    for k in ks:
+        h = hits[:, :k]
+        n_hit = h.sum(axis=1)
+        ideal = np.array([disc[: int(min(n, k))].sum() for n in n_rel])
+        out[f"P@{k}"] = n_hit / k
+        out[f"R@{k}"] = n_hit / n_rel
+        out[f"NDCG@{k}"] = (h * disc[:k]).sum(axis=1) / ideal
+        out[f"Hit@{k}"] = (n_hit > 0).astype(float)
+        out[f"MRR@{k}"] = np.where(first_hit < k, 1 / (first_hit + 1), 0.0)
+    return pd.DataFrame(out)
+
+
+def beyond_accuracy(recs: np.ndarray, histories: list[list[int]], n_items: int,
+                    item_emb: np.ndarray | None = None) -> dict[str, float]:
+    """Catalog coverage, popularity bias and (if embeddings given) intra-list diversity.
+
+    coverage:  share of the catalog recommended to at least one user
+    avg_pop:   mean share of (history) users who know each recommended song
+    diversity: mean pairwise (1 - cosine) within a list; 0-2 since embeddings are centred
+    """
+    pop = _interaction_matrix(histories, n_items).mean(axis=0)   # share of users who know each song
+    out = {
+        "coverage": len(np.unique(recs)) / n_items,
+        "avg_pop": float(pop[recs].mean()),
+    }
+    if item_emb is not None:
+        E = item_emb / (np.linalg.norm(item_emb, axis=1, keepdims=True) + 1e-9)
+        R = E[recs]                                   # (users, k, d)
+        sim = np.einsum("ukd,ujd->ukj", R, R)
+        k = recs.shape[1]
+        out["diversity"] = float((1 - (sim.sum(axis=(1, 2)) - k) / (k * (k - 1))).mean())
+    return out
+
+
+@dataclass
+class EvalResult:
+    per_user: pd.DataFrame       # one row per user, ranking metrics
+    summary: pd.Series           # means of per_user + beyond-accuracy metrics (at K=10)
+    recs: np.ndarray
+
+
+def evaluate_scores(S: np.ndarray, histories, targets, ks=DEFAULT_KS,
+                    item_emb: np.ndarray | None = None) -> EvalResult:
+    recs = top_k(S, histories, max(ks))
+    per_user = ranking_metrics(recs, targets, ks)
+    k_ba = 10 if 10 in ks else max(ks)
+    summary = pd.concat([per_user.mean(),
+                         pd.Series(beyond_accuracy(recs[:, :k_ba], histories, S.shape[1], item_emb))])
+    return EvalResult(per_user, summary, recs)
+
+
+def evaluate(fit: Fit, data: Dataset, stage: str = "val", ks=DEFAULT_KS,
+             item_emb: np.ndarray | None = None) -> EvalResult:
+    """Fit a model on the stage's histories and score it against the stage's targets."""
+    histories, targets = data.stage(stage)
+    S = score_matrix(fit(histories, data.n_items), histories, data.n_items)
+    return evaluate_scores(S, histories, targets, ks, item_emb)
+
+
+def compare_models(fits: dict[str, Fit], data: Dataset, stage: str = "val",
+                   ks=DEFAULT_KS, item_emb=None) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
+    """Evaluate several models. Returns (summary table, per-user metrics by model)."""
+    results = {name: evaluate(f, data, stage, ks, item_emb) for name, f in fits.items()}
+    table = pd.DataFrame({n: r.summary for n, r in results.items()}).T
+    return table, {n: r.per_user for n, r in results.items()}
+
+
+# --------------------------------------------------------------------------- hybrid tuning + ablation
+
+def simplex_grid(n: int, step: float = 0.1) -> list[tuple[float, ...]]:
+    """All weight vectors with n non-negative entries that sum to 1, on a grid."""
+    m = round(1 / step)
+    return [tuple(c / m for c in combo)
+            for combo in itertools.product(range(m + 1), repeat=n) if sum(combo) == m]
+
+
+def component_matrices(fits: dict[str, Fit], data: Dataset, stage: str) -> dict[str, np.ndarray]:
+    """Per-user min-max normalised score matrices for each component (computed once)."""
+    histories, _ = data.stage(stage)
+    return {k: _minmax_rows(score_matrix(f(histories, data.n_items), histories, data.n_items))
+            for k, f in fits.items()}
+
+
+def tune_weights(mats: dict[str, np.ndarray], data: Dataset, step: float = 0.1,
+                 metric: str = MAIN_METRIC) -> tuple[dict[str, float], pd.DataFrame]:
+    """Grid-search hybrid weights on **validation** matrices from component_matrices(..., 'val')."""
+    histories, targets = data.stage("val")
+    names = list(mats)
+    k = int(metric.split("@")[1])
+    rows = []
+    for w in simplex_grid(len(names), step):
+        S = sum(wi * mats[n] for wi, n in zip(w, names) if wi > 0)
+        score = ranking_metrics(top_k(S, histories, k), targets, (k,))[metric].mean()
+        rows.append({**dict(zip(names, w)), metric: score})
+    grid = pd.DataFrame(rows).sort_values(metric, ascending=False, ignore_index=True)
+    best = {n: float(grid.loc[0, n]) for n in names}
+    return best, grid
+
+
+def run_ablation(fits: dict[str, Fit], data: Dataset, step: float = 0.1,
+                 ks=DEFAULT_KS, item_emb=None, baselines: dict[str, Fit] | None = None,
+                 ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame], dict[str, dict]]:
+    """Ablation on the test stage. Every subset's weights are tuned on validation.
+
+    Rows: optional baselines, then every non-empty subset of the components, named by its
+    members ("CF only", "CF + Seq", "CF + Audio + Seq", ...). Comparing the full set against
+    the subset without a component shows what that component adds.
+    Returns (summary table, per-user metrics by row, tuned weights by row).
+    """
+    names = list(fits)
+    val_mats = component_matrices(fits, data, "val")
+    test_mats = component_matrices(fits, data, "test")
+    histories, targets = data.stage("test")
+
+    # Every non-empty subset of components, named by its members (e.g. "CF + Seq"),
+    # smallest first. Singles are the "X only" models; the full set is the full model.
+    subsets: dict[str, tuple[str, ...]] = {}
+    for size in range(1, len(names) + 1):
+        for subset in itertools.combinations(names, size):
+            subsets[f"{subset[0]} only" if size == 1 else " + ".join(subset)] = subset
+
+    table, per_user, weights = {}, {}, {}
+    for name, f in (baselines or {}).items():
+        r = evaluate(f, data, "test", ks, item_emb)
+        table[name], per_user[name] = r.summary, r.per_user
+
+    for label, subset in subsets.items():
+        w, _ = tune_weights({n: val_mats[n] for n in subset}, data, step)
+        S = sum(w[n] * test_mats[n] for n in subset if w[n] > 0)
+        r = evaluate_scores(S, histories, targets, ks, item_emb)
+        table[label], per_user[label], weights[label] = r.summary, r.per_user, w
+
+    return pd.DataFrame(table).T, per_user, weights
+
+
+# --------------------------------------------------------------------------- slice analysis
+
+def model_scores(fits: dict[str, Fit], data: Dataset, weights: dict[str, dict],
+                 baselines: dict[str, Fit] | None = None, stage: str = "test") -> dict[str, np.ndarray]:
+    """Score matrices for every row of an ablation, so results can be sliced afterwards.
+
+    `weights` is the third value returned by run_ablation (tuned on validation).
+    """
+    histories, _ = data.stage(stage)
+    mats = component_matrices(fits, data, stage)
+    out = {name: score_matrix(f(histories, data.n_items), histories, data.n_items)
+           for name, f in (baselines or {}).items()}
+    for label, w in weights.items():
+        out[label] = sum(w[n] * mats[n] for n in w if w[n] > 0)
+    return out
+
+
+def popularity_buckets(histories: list[list[int]], n_items: int,
+                       names=("head", "torso", "tail")) -> np.ndarray:
+    """Bucket id per item by popularity: equal-sized groups ranked by how many users know the song."""
+    counts = _interaction_matrix(histories, n_items).sum(axis=0)
+    rank = np.argsort(np.argsort(-counts, kind="stable"), kind="stable")   # 0 = most popular
+    return np.minimum(rank * len(names) // n_items, len(names) - 1)
+
+
+def slice_by_item_popularity(scores: dict[str, np.ndarray], data: Dataset, stage: str = "test",
+                             k: int = 10, names=("head", "torso", "tail")) -> pd.DataFrame:
+    """Accuracy per song-popularity bucket.
+
+    For each bucket the relevant set is only the user's target songs in that bucket (users with
+    none are skipped), while the ranking is still over all songs. Also gives the share of each
+    model's recommendations that fall in the bucket.
+    """
+    histories, targets = data.stage(stage)
+    bucket = popularity_buckets(histories, data.n_items, names)
+    rows = []
+    for model, S in scores.items():
+        recs = top_k(S, histories, k)
+        for b, name in enumerate(names):
+            sub = [{i for i in t if bucket[i] == b} for t in targets]
+            keep = np.array([len(t) > 0 for t in sub])
+            m = ranking_metrics(recs[keep], [t for t in sub if t], (k,)).mean()
+            rows.append({"model": model, "bucket": name, "users": int(keep.sum()),
+                         f"R@{k}": m[f"R@{k}"], f"NDCG@{k}": m[f"NDCG@{k}"],
+                         "rec_share": float((bucket[recs] == b).mean())})
+    return pd.DataFrame(rows)
+
+
+def slice_by_history_length(per_user: dict[str, pd.DataFrame], data: Dataset, stage: str = "test",
+                            metric: str = MAIN_METRIC, names=("short", "medium", "long")) -> pd.DataFrame:
+    """Mean metric per user-history-length bucket (equal-sized groups). Rows: model."""
+    histories, _ = data.stage(stage)
+    lengths = pd.Series([len(h) for h in histories])
+    group = pd.qcut(lengths.rank(method="first"), len(names), labels=list(names))
+    out = pd.DataFrame({m: df[metric].groupby(group, observed=True).mean() for m, df in per_user.items()}).T
+    out.columns.name = f"history length ({metric})"
+    return out[list(names)]
+
+
+# --------------------------------------------------------------------------- significance
+
+def paired_test(a: pd.DataFrame, b: pd.DataFrame, metric: str = MAIN_METRIC,
+                n_boot: int = 10_000, seed: int = 0) -> dict[str, float]:
+    """Is model A better than model B on the same users? (A minus B)
+
+    Returns mean difference, 95% paired-bootstrap CI and Wilcoxon signed-rank p-value.
+    """
+    d = (a[metric] - b[metric]).to_numpy()
+    rng = np.random.default_rng(seed)
+    boots = d[rng.integers(0, len(d), (n_boot, len(d)))].mean(axis=1)
+    p = stats.wilcoxon(d).pvalue if np.any(d != 0) else 1.0
+    return {"diff": d.mean(), "ci_low": np.percentile(boots, 2.5),
+            "ci_high": np.percentile(boots, 97.5), "p_wilcoxon": p}
+
+
+def significance_table(per_user: dict[str, pd.DataFrame], reference: str,
+                       metric: str = MAIN_METRIC) -> pd.DataFrame:
+    """Compare `reference` against every other row with paired_test."""
+    rows = {name: paired_test(per_user[reference], df, metric)
+            for name, df in per_user.items() if name != reference}
+    out = pd.DataFrame(rows).T
+    out.index.name = f"{reference} vs"
+    return out
+
+
+def aggregate_seeds(tables: list[pd.DataFrame]) -> pd.DataFrame:
+    """Mean and std across seeds of the same summary table (columns become metric_mean/_std)."""
+    stacked = pd.concat(tables, keys=range(len(tables)))
+    g = stacked.groupby(level=1, sort=False)
+    return g.mean().add_suffix("_mean").join(g.std().add_suffix("_std"))
+
+
+# --------------------------------------------------------------------------- CLI
+
+def main(seed: int = 0) -> None:
+    data = build_dataset(seed=seed)
+    print(f"{len(data.users):,} users | {data.n_items:,} items | "
+          f"avg train/val/test {np.mean([len(x) for x in data.train]):.0f}/"
+          f"{np.mean([len(x) for x in data.val]):.0f}/{np.mean([len(x) for x in data.test]):.0f}")
+    emb = load_musicnn(data.items)
+
+    # Replace models HERE
+    fits = {"CF": itemknn_fit, "Audio": audio_fit(emb), "Seq": transition_fit}
+    baselines = {"Random": random_fit, "Popularity": popularity_fit, "EASE": ease_fit}
+    table, per_user, weights = run_ablation(fits, data, item_emb=emb, baselines=baselines)
+
+    cols = ["P@10", "R@10", "NDCG@10", "Hit@10", "MRR@10", "coverage", "avg_pop", "diversity"]
+    pd.set_option("display.width", 200)
+    print("\nTest results (stand-ins: Audio = musicnn, Seq = transition counts)")
+    print(table[cols].round(4))
+    print("\nTuned weights:", {k: v for k, v in weights.items() if len(v) > 1})
+
+    full = " + ".join(fits)
+    sig = significance_table(per_user, full)
+    print(f"\nPaired tests on NDCG@10 ({full} minus row)")
+    print(sig.round(4))
+
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    table.to_csv(RESULTS / f"ablation_seed{seed}.csv")
+    sig.to_csv(RESULTS / f"significance_seed{seed}.csv")
+    print(f"\nSaved to {RESULTS}")
+
+
+if __name__ == "__main__":
+    import sys
+    main(int(sys.argv[1]) if len(sys.argv) > 1 else 0)
