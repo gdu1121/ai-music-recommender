@@ -5,8 +5,8 @@ Hybrid AI music recommendation system using CNN, content filtering, collaborativ
 
 Run the recommendation test from the project directory:
 
-```powershell
-python improved_recommendations.py
+```bash
+python cnn/improved_recommendations.py
 ```
 
 The ranking filters for dance/electronic-style tags, excludes the source artist,
@@ -18,6 +18,7 @@ then combines:
 
 The script does not use CNN embedding similarity because the saved embeddings
 produced near-identical scores for unrelated songs.
+
 ## Datasets
 
 All datasets should live in the `datasets/` folder (on .gitignore so never committed)
@@ -41,7 +42,7 @@ It also downloads the dataset's own `README.md`, which describes every feature f
 | Folder | Feature |
 | --- | --- |
 | `data/` | Notebook for downloading datasets |
-| `cnn/` | CNN audio model, embeddings, similarity matrix and processed catalog |
+| `cnn/` | CNN audio model, embeddings, similarity matrix, and song catalog. |
 | `collaborative_filtering/` | Collaborative filtering |
 | `evaluation/` | Evaluation metrics for each baseline & model |
 | `rlhf/` | RLHF / feedback-based reranking |

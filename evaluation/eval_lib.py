@@ -63,6 +63,7 @@ ONION = ROOT / "datasets" / "music4all-onion"
 M4A = ROOT / "datasets" / "music4all"
 CACHE = ROOT / "datasets" / "cache"
 RESULTS = ROOT / "evaluation" / "results"
+CNN_DIR = ROOT / "cnn"
 
 DEFAULT_KS = (5, 10, 20)
 MAIN_METRIC = "NDCG@10"
@@ -189,6 +190,25 @@ def load_musicnn(items: list[str]) -> np.ndarray:
     return (x - x.mean(axis=0)) / (x.std(axis=0) + 1e-8)
 
 
+def load_cnn(items: list[str]) -> np.ndarray:
+    """Standardised embeddings from the team's audio CNN, one row per item.
+
+    Uses cnn/full_catalog_embeddings.npy, which covers every Music4All song, so the CNN can be
+    evaluated on the same candidate set as every other model.
+    """
+    emb_file, ids_file = CNN_DIR / "full_catalog_embeddings.npy", CNN_DIR / "full_catalog_embedding_ids.npy"
+    for f in (emb_file, ids_file):
+        if not f.exists():
+            raise FileNotFoundError(f"{f} not found; generate it with cnn/cnn_model.ipynb")
+    ids = np.load(ids_file, allow_pickle=True).tolist()
+    pos = {t: i for i, t in enumerate(ids)}
+    missing = [t for t in items if t not in pos]
+    if missing:
+        raise ValueError(f"{len(missing)} items have no CNN embedding (e.g. {missing[0]})")
+    x = np.load(emb_file, mmap_mode="r")[[pos[t] for t in items]].astype(np.float32)
+    return (x - x.mean(axis=0)) / (x.std(axis=0) + 1e-8)
+
+
 def load_names(items: list[str]) -> list[str]:
     """'Artist - Song' for each item, or the track id if Music4All isn't available."""
     try:
@@ -264,6 +284,20 @@ def transition_fit(histories: list[list[int]], n_items: int,
             out += (decay ** lag) * T[item]
         return out
     return score
+
+
+def standard_components(data: Dataset, with_cnn: bool = True) -> tuple[dict[str, Fit], np.ndarray]:
+    """The component models every experiment uses, so notebooks stay in sync.
+
+    CF = item-item CF, Audio = musicnn similarity, Seq = transition counts (stand-in for the
+    LSTM), CNN = the team's CNN embeddings. Returns (fits, musicnn embeddings); the embeddings
+    are what `item_emb=` expects for the diversity metric.
+    """
+    musicnn = load_musicnn(data.items)
+    fits: dict[str, Fit] = {"CF": itemknn_fit, "Audio": audio_fit(musicnn), "Seq": transition_fit}
+    if with_cnn:
+        fits["CNN"] = audio_fit(load_cnn(data.items))
+    return fits, musicnn
 
 
 def with_params(fit: Callable, **params) -> Fit:
@@ -557,18 +591,17 @@ def main(seed: int = 0) -> None:
     print(f"{len(data.users):,} users | {data.n_items:,} items | "
           f"avg train/val/test {np.mean([len(x) for x in data.train]):.0f}/"
           f"{np.mean([len(x) for x in data.val]):.0f}/{np.mean([len(x) for x in data.test]):.0f}")
-    emb = load_musicnn(data.items)
 
-    # Replace models HERE
-    fits = {"CF": itemknn_fit, "Audio": audio_fit(emb), "Seq": transition_fit}
+    # Replace models HERE (see standard_components)
+    fits, emb = standard_components(data)
     baselines = {"Random": random_fit, "Popularity": popularity_fit, "EASE": ease_fit}
     table, per_user, weights = run_ablation(fits, data, item_emb=emb, baselines=baselines)
 
     cols = ["P@10", "R@10", "NDCG@10", "Hit@10", "MRR@10", "coverage", "avg_pop", "diversity"]
     pd.set_option("display.width", 200)
-    print("\nTest results (stand-ins: Audio = musicnn, Seq = transition counts)")
+    print("\nTest results (stand-ins: Audio = musicnn, Seq = transition counts; CNN = team CNN embeddings)")
     print(table[cols].round(4))
-    print("\nTuned weights:", {k: v for k, v in weights.items() if len(v) > 1})
+    print("\nTuned weights (full model):", weights[" + ".join(fits)])
 
     full = " + ".join(fits)
     sig = significance_table(per_user, full)
