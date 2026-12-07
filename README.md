@@ -19,8 +19,6 @@ Run [data/download_music4all_onion.ipynb](data/download_music4all_onion.ipynb). 
 
 It also downloads the dataset's own `README.md`, which describes every feature file.
 
-(`userid_trackid_timestamp.tsv` is ~11 GB; set `INCLUDE_TIMESTAMPS = False` in the notebook to skip it).
-
 ## Project layout
 
 | Folder | Feature |
@@ -29,6 +27,6 @@ It also downloads the dataset's own `README.md`, which describes every feature f
 | `cnn/` | CNN audio model, embeddings, similarity matrix and processed catalog |
 | `collaborative_filtering/` | Collaborative filtering |
 | `evaluation/` | Evaluation metrics for each baseline & model |
-| `rlhf/` | RLHF / feedback-based reranking demo |
+| `rlhf/` | RLHF / feedback-based reranking |
 | `sequential/` | LSTM sequence modeling |
 | `docs/` | Proposal, feedback, architecture diagram |
