@@ -18,3 +18,32 @@ then combines:
 
 The script does not use CNN embedding similarity because the saved embeddings
 produced near-identical scores for unrelated songs.
+## Datasets
+
+All datasets should live in the `datasets/` folder (on .gitignore so never committed)
+
+### Music4All (48 GB)
+
+Request access from the [Music4All website](https://sites.google.com/view/contact4music4all), then extract the archive to `datasets/music4all` if the folders doesn't exist yet.
+
+### Music4All-Onion (15 GB)
+
+Run [data/download_music4all_onion.ipynb](data/download_music4all_onion.ipynb). It automatically downloads the files we use from [Zenodo](https://zenodo.org/records/15394646) and extracts them to `datasets/music4all-onion`:
+
+- `userid_trackid_count`, `userid_trackid_timestamp`
+- `id_musicnn`, `id_mfcc_stats`, `id_essentia`
+- `id_genres_tf-idf`, `id_tags_dict`
+
+It also downloads the dataset's own `README.md`, which describes every feature file.
+
+## Project layout
+
+| Folder | Feature |
+| --- | --- |
+| `data/` | Notebook for downloading datasets |
+| `cnn/` | CNN audio model, embeddings, similarity matrix and processed catalog |
+| `collaborative_filtering/` | Collaborative filtering |
+| `evaluation/` | Evaluation metrics for each baseline & model |
+| `rlhf/` | RLHF / feedback-based reranking |
+| `sequential/` | LSTM sequence modeling |
+| `docs/` | Proposal, feedback, architecture diagram |
