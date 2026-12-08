@@ -48,3 +48,16 @@ It also downloads the dataset's own `README.md`, which describes every feature f
 | `rlhf/` | RLHF / feedback-based reranking |
 | `sequential/` | LSTM sequence modeling |
 | `docs/` | Proposal, feedback, architecture diagram |
+
+## Demo app
+
+```bash
+streamlit run app.py
+```
+
+- **Find similar songs**: seed-song recommender from `cnn/improved_recommendations.py`.
+- **Your taste profile**: pick songs you like, get recommendations from the tuned hybrid (CF + sequence),
+  then answer A-or-B or like/skip questions; a reward model re-ranks the top 100 (see `rlhf/rlhf_lib.py`).
+  The logic lives in `personalize.py`.
+
+Needs `datasets/music4all`, `datasets/music4all-onion` and the `datasets/cache` split files.
