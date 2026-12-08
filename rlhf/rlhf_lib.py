@@ -142,14 +142,25 @@ def ceiling(p: UserProblem, k: int = K) -> float:
     return _ndcg(np.array(in_pool + [-1] * k), p.heldout, k)
 
 
+def fit_pointwise_reward(features: np.ndarray, labels: np.ndarray, C: float = 0.1) -> np.ndarray:
+    """Fit the pointwise reward weights used by feedback-based rerankers."""
+    features = np.asarray(features, dtype=np.float64)
+    labels = np.asarray(labels, dtype=np.int32)
+    if features.ndim != 2 or labels.ndim != 1 or len(features) != len(labels):
+        raise ValueError("features must be 2-D and labels must match its row count")
+    if not len(labels) or len(np.unique(labels)) < 2:
+        return np.zeros(features.shape[1], dtype=np.float64)
+    return LogisticRegression(C=C, max_iter=200).fit(features, labels).coef_[0]
+
+
 def _fit(kind: str, X_pairs: list, y_points: list, phi: np.ndarray, C: float) -> np.ndarray:
     d = phi.shape[1]
     if kind == "pointwise":
-        if not y_points or len({y for _, y in y_points}) < 2:
+        if not y_points:
             return np.zeros(d)
         idx = [i for i, _ in y_points]
         y = [lab for _, lab in y_points]
-        return LogisticRegression(C=C, max_iter=200).fit(phi[idx], y).coef_[0]
+        return fit_pointwise_reward(phi[idx], np.asarray(y), C)
     if not X_pairs:
         return np.zeros(d)
     diff = np.array([phi[a] - phi[b] for a, b in X_pairs])
