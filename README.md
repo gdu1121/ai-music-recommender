@@ -18,6 +18,19 @@ then combines:
 
 The script does not use CNN embedding similarity because the saved embeddings
 produced near-identical scores for unrelated songs.
+
+## Leakage-safe CNN recommendation test
+
+Run the CNN-only test from the project directory:
+
+```powershell
+python cnn/cnn_recommendation_test.py
+```
+
+It holds out the target artist and duplicate-audio groups, tunes only on a
+group-separated validation split, and reports held-out genre accuracy.
+Recommendations are limited to English-language pop released within ten years
+of "Beauty and a Beat" (2012), then ranked by CNN embedding similarity.
 ## Datasets
 
 All datasets should live in the `datasets/` folder (on .gitignore so never committed)
