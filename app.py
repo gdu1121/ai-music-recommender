@@ -19,8 +19,15 @@ AUDIO_DIR = ROOT / "datasets" / "music4all" / "audios"
 EXAMPLE_IDS = {
     "Dance-pop example": "cdU4raLxkAChxEE4",
 }
-EXAMPLE_PROFILE = [0, 2, 3, 10]   # most-listened catalog songs: Nirvana, Massive Attack, Coldplay, Lana Del Rey
-MODES = {"A or B?": "pairwise", "Like / skip": "pointwise"}
+# Example profile. "Massive Attack - Mezzanine" is not in the 5,000-song catalog, so Teardrop stands in.
+EXAMPLE_SONGS = [
+    "Nirvana - Come as You Are",
+    "Massive Attack - Teardrop",
+    "Coldplay - Paradise",
+    "Lana Del Rey - Blue Jeans",
+]
+MODES = {"A or B?": "pairwise", "Like": "pointwise"}
+BETAS = {"pairwise": P.BETA_PAIRS, "pointwise": P.BETA}
 SHOW_TOP = 10
 
 st.set_page_config(page_title="AI Music Recommender demo", page_icon=":material/music_note:", layout="wide")
@@ -41,7 +48,7 @@ def recommend(song_id: str, top_n: int):
     return ir.recommend_hybrid(song_id, top_n=top_n)
 
 
-@st.cache_resource(show_spinner="Fitting the hybrid recommenders (CF, audio, sequence, CNN)...")
+@st.cache_resource(show_spinner="Training the model (about 20 seconds the first time)...")
 def load_model() -> P.Model:
     return P.load_model()
 
@@ -54,15 +61,15 @@ def profile_for(_model: P.Model, picks: tuple[int, ...]) -> P.Profile:
 # --------------------------------------------------------------------------- feedback state
 
 def reset_feedback():
-    st.session_state.fb_points = []     # (pool index, 1 = like / 0 = skip)
-    st.session_state.fb_pairs = []      # (winner pool index, loser pool index)
+    st.session_state.fb_liked = []      # item ids liked in "Like" mode
+    st.session_state.fb_pairs = []      # (winner item, loser item) in "A or B?" mode
     st.session_state.fb_pair = None     # the A/B question currently shown
     st.session_state.fb_asked = set()
     st.session_state.fb_skips = 0
 
 
-def use_example_profile(names):
-    st.session_state.picks = [names[i] for i in EXAMPLE_PROFILE]
+def use_example_profile(model):
+    st.session_state.picks = [n for n in EXAMPLE_SONGS if n in model.names]
     reset_feedback()
 
 
@@ -82,14 +89,15 @@ def play(item_id: str, name: str):
     st.session_state.now_playing = (item_id, name)
 
 
-def rate(idx: int, label: int):
-    points = [p for p in st.session_state.fb_points if p[0] != idx]
-    if (idx, label) not in st.session_state.fb_points:   # clicking the same button again clears it
-        points.append((idx, label))
-    st.session_state.fb_points = points
+def toggle_like(item: int):
+    liked = st.session_state.fb_liked
+    if item in liked:
+        liked.remove(item)
+    else:
+        liked.append(item)
 
 
-if "fb_points" not in st.session_state:
+if "fb_liked" not in st.session_state:
     reset_feedback()
 st.session_state.setdefault("seed_id", next(iter(EXAMPLE_IDS.values())))
 
@@ -175,15 +183,16 @@ if tab2.open:
         name_to_idx = {n: i for i, n in enumerate(model.names)}
 
         st.caption(
-            "Pick a few songs you like. The hybrid recommender (item-based CF 20% + sequence model 80%, "
-            "weights tuned on validation users) ranks everything else. Then answer feedback questions: "
-            "a reward model learns your preferences from your answers and re-ranks the top 100 candidates."
+            "Pick a few songs you like. The team's hybrid (CNN audio embeddings + a next-song LSTM, "
+            "weights tuned on validation users) ranks every other song. Then give feedback, either by "
+            "choosing between pairs of songs or by liking songs in the list, and a reward model re-ranks "
+            "the results around your answers."
         )
 
         c1, c2 = st.columns([4, 1], vertical_alignment="bottom")
         with c1:
             chosen = st.multiselect(
-                "Songs you like (order matters: the sequence model uses the most recent)",
+                "Songs you like (order matters)",
                 list(name_to_idx),
                 key="picks",
                 max_selections=10,
@@ -191,35 +200,41 @@ if tab2.open:
                 placeholder="Search for songs...",
             )
         with c2:
-            st.button("Use an example", on_click=use_example_profile, args=(model.names,), width="stretch")
+            st.button("Use an example", on_click=use_example_profile, args=(model,), width="stretch")
 
         if len(chosen) < 2:
             st.info("Pick at least two songs, or use the example profile.", icon=":material/queue_music:")
             st.stop()
 
-        picks = tuple(name_to_idx[n] for n in chosen)
-        profile = profile_for(model, picks)
+        picks = [name_to_idx[n] for n in chosen]
+        profile = profile_for(model, tuple(picks))
 
         cc1, cc2 = st.columns([2, 2])
         with cc1:
             mode = st.segmented_control(
                 "Feedback type", list(MODES), default="A or B?", key="mode", on_change=reset_feedback
             )
-        with cc2:
-            strength = st.slider(
-                "Feedback strength",
-                1, 10, 5,
-                help="1x is the value tuned on validation users, which moves rankings only a little. "
-                "Raise it to make your answers visibly reshuffle the list.",
-            )
         condition = MODES[mode or "A or B?"]
-        beta = P.BETA[condition] * strength
+        with cc2:
+            beta = st.slider(
+                "Feedback strength",
+                0.0, 2.0, BETAS[condition], 0.01,
+                key=f"beta_{condition}",
+                help=f"Default {BETAS[condition]}. "
+                + " Tuned on validation users. Raise it to let your answers reshuffle the list more, "
+                "but values above about 0.2 hurt ranking quality in offline tests.",
+            )
 
-        pairs, points = st.session_state.fb_pairs, st.session_state.fb_points
-        w = P.reward_weights(profile, condition, points, pairs)
-        order, reward = P.rerank(profile, w, beta)
-
-        n_answers = len(pairs) if condition == "pairwise" else len(points)
+        liked = [i for i in st.session_state.fb_liked if i not in picks]
+        pairs = [(w, l) for w, l in st.session_state.fb_pairs if w not in picks and l not in picks]
+        if condition == "pairwise":
+            order, feedback = P.rerank_pairs(profile, pairs, beta)
+            n_answers = len(pairs)
+        else:
+            order, feedback = P.rerank_likes(profile, liked, beta)
+            n_answers = len(liked)
+        initial_rank = np.empty(model.n_items, dtype=int)
+        initial_rank[profile.order] = np.arange(model.n_items)
 
         now = st.session_state.get("now_playing")
         if now:
@@ -230,8 +245,7 @@ if tab2.open:
             else:
                 st.warning(f"Audio file for {now[1]} not found locally.")
 
-        def play_button(j: int, key: str):
-            item = int(profile.pool[j])
+        def play_button(item: int, key: str):
             st.button("", icon=":material/play_arrow:", key=key, on_click=play,
                       args=(model.ids[item], model.names[item]), help="Play preview")
 
@@ -239,24 +253,23 @@ if tab2.open:
 
         with left:
             st.subheader("Your recommendations")
-            st.caption(f"{n_answers} answers so far.")
-            for rank, j in enumerate(order[:SHOW_TOP], start=1):
-                j = int(j)
-                moved = j + 1 - rank   # initial rank is j + 1 (pool is sorted by hybrid score)
+            st.caption(f"{n_answers} answer{'' if n_answers == 1 else 's'} so far.")
+            top = order[:SHOW_TOP]
+            for rank, item in enumerate(top, start=1):
+                item = int(item)
+                moved = int(initial_rank[item]) + 1 - rank
                 move = f"up {moved}" if moved > 0 else f"down {-moved}" if moved < 0 else "same"
-                row = st.columns([0.6, 0.8, 5, 1.6, 0.8, 0.8] if condition == "pointwise" else [0.6, 0.8, 5, 1.6],
+                row = st.columns([0.6, 0.8, 5, 1.6, 0.8] if condition == "pointwise" else [0.6, 0.8, 5, 1.6],
                                  vertical_alignment="center")
                 row[0].write(f"**{rank}**")
                 with row[1]:
-                    play_button(j, f"play_{j}")
-                row[2].write(model.names[profile.pool[j]])
+                    play_button(item, f"play_{item}")
+                row[2].write(model.names[item])
                 row[3].caption(move)
                 if condition == "pointwise":
-                    state = dict(points).get(j)
-                    row[4].button("", icon=":material/thumb_up:", key=f"up_{j}", on_click=rate, args=(j, 1),
-                                  type="primary" if state == 1 else "secondary", help="Like")
-                    row[5].button("", icon=":material/thumb_down:", key=f"down_{j}", on_click=rate, args=(j, 0),
-                                  type="primary" if state == 0 else "secondary", help="Skip")
+                    row[4].button("", icon=":material/thumb_up:", key=f"like_{item}", on_click=toggle_like,
+                                  args=(item,), type="primary" if item in liked else "secondary",
+                                  help="Like (click again to undo)")
 
         with right:
             if condition == "pairwise":
@@ -273,32 +286,32 @@ if tab2.open:
                         pc = st.columns([1, 6], vertical_alignment="center")
                         with pc[0]:
                             play_button(x, f"pair_play_{tag}")
-                        pc[1].button(model.names[profile.pool[x]], key=f"pair_{tag}", on_click=answer_pair,
+                        pc[1].button(model.names[x], key=f"pair_{tag}", on_click=answer_pair,
                                      args=(x, y), icon=f":material/{icon}:", width="stretch")
                     st.button("Skip this pair", key="pair_skip", on_click=skip_pair, args=(a, b),
                               type="tertiary")
             else:
-                st.subheader("Rate the list")
-                st.caption("Use the thumbs next to each song. The model needs at least one like and one skip.")
+                st.subheader("Like songs")
+                st.caption("Click the thumb next to songs you like. The reward model treats them as positives "
+                           "and the other top candidates as implicit negatives.")
             st.button("Start over", on_click=reset_feedback, icon=":material/restart_alt:")
 
         st.markdown("**Why these songs?** Score contribution per result")
-        top = order[:SHOW_TOP]
         contrib = pd.DataFrame(
             {
-                f"Collaborative filtering ({P.WEIGHTS['CF']:.0%})": P.WEIGHTS["CF"] * profile.comps["CF"][top],
-                f"Sequence model ({P.WEIGHTS['Seq']:.0%})": P.WEIGHTS["Seq"] * profile.comps["Seq"][top],
-                "Your feedback": beta * reward[top],
+                **{f"{n} ({w:.0%})": w * profile.comps[n][top] for n, w in P.WEIGHTS.items() if w > 0},
+                "Your feedback": feedback[top],
             }
         )
-        contrib.index = [f"{r}. {model.names[profile.pool[j]]}" for r, j in enumerate(top, start=1)]
+        contrib.index = [f"{r}. {model.names[i]}" for r, i in enumerate(top, start=1)]
         st.bar_chart(
             contrib,
             horizontal=True,
-            alt="Stacked bars showing how collaborative filtering, the sequence model and your feedback "
-            "each contribute to the score of the top recommendations",
+            alt="Stacked bars showing how the LSTM score and your feedback each contribute to the score "
+            "of the top recommendations",
         )
         st.caption(
-            "In offline tests on simulated users, A-or-B feedback gave a small but significant ranking gain "
-            "(about +2% NDCG@10 after 80 answers); like/skip was not significant. See rlhf/gain_vs_baseline.csv."
+            "Caution: in offline tests, feedback gave little or no ranking gain with this model. Like mode scored "
+            "below the LSTM alone in HybridSystem.ipynb (NDCG@10 0.0845 vs 0.0974); A-or-B at its tuned strength "
+            "was not significantly better on test users (see rlhf/pairwise_beta_tuning.csv)."
         )

@@ -99,8 +99,10 @@ streamlit run app.py
 ```
 
 - **Find similar songs**: seed-song recommender from `cnn/improved_recommendations.py`.
-- **Your taste profile**: pick songs you like, get recommendations from the tuned hybrid (CF + sequence),
-  then answer A-or-B or like/skip questions; a reward model re-ranks the top 100 (see `rlhf/rlhf_lib.py`).
-  The logic lives in `personalize.py`.
+- **Your taste profile**: pick songs you like, get recommendations from the team's hybrid
+  (`hybrid_model.py`: CNN embeddings + CNN-initialised LSTM, as in `HybridSystem.ipynb`), then give feedback
+  (A-or-B pairs via `rlhf/rlhf_lib.py`'s Bradley-Terry model, or likes via the team's pointwise reward model). The glue lives in `personalize.py`.
+  The first load trains the LSTM (about 20 seconds).
 
-Needs `datasets/music4all`, `datasets/music4all-onion` and the `datasets/cache` split files.
+Needs the Music4All dataset in `datasets/music4all` (see Datasets above): `id_metadata.csv`, `id_tags.csv`,
+`id_information.csv`, `listening_history.csv`, and `audios/` for the play buttons. 
