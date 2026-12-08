@@ -5,7 +5,7 @@ Hybrid AI music recommendation system using CNN, content filtering, collaborativ
 
 Run the recommendation test from the project directory:
 
-```bash
+```powershell
 python cnn/improved_recommendations.py
 ```
 
@@ -37,8 +37,8 @@ of "Beauty and a Beat" (2012), then ranked by CNN embedding similarity.
 Open [HybridSystem.ipynb](HybridSystem.ipynb) from the project directory to run
 the hybrid temporal evaluation. It combines precomputed CNN audio embeddings,
 a next-item LSTM initialized from the CNN vectors, and the pointwise feedback
-reward model in `rlhf/rlhf_lib.py`. The notebook's default history path is a sibling
-`music4all/music4all/listening_history.csv`; change `HISTORY_PATH` if your
+reward model in `rlhf/rlhf_lib.py`. The notebook's default history path is
+`datasets/music4all/listening_history.csv`; change `HISTORY_PATH` if your
 Music4All copy is elsewhere. The CNN embedding files must be present in `cnn/`.
 
 The evaluator chooses its candidate catalog from training events only, uses

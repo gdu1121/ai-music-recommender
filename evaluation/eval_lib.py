@@ -300,9 +300,29 @@ def standard_components(data: Dataset, with_cnn: bool = True) -> tuple[dict[str,
     return fits, musicnn
 
 
+def team_components(data: Dataset, seed: int = 0, with_cnn: bool = True, cf: str = "user_knn"):
+    """standard_components with CF and Seq replaced by the team's real models.
+
+    CF = collaborative_filtering/cf_model.py (user-KNN), Seq = sequential/lstm_model.py (LSTM,
+    seeded). TensorFlow is imported lazily, so the stand-ins keep working without it.
+    `cf` swaps the CF component: "user_knn" (team model), "item_knn" or "ease" (this library's).
+    """
+    import sys
+    sys.path.insert(0, str(ROOT))
+    from collaborative_filtering.cf_model import cf_fit
+    from sequential.lstm_model import lstm_fit
+    fits, emb = standard_components(data, with_cnn)
+    fits["CF"] = {"user_knn": cf_fit, "item_knn": itemknn_fit, "ease": ease_fit}[cf]
+    fits["Seq"] = with_params(lstm_fit, seed=seed)
+    return fits, emb
+
+
 def with_params(fit: Callable, **params) -> Fit:
     """Bind hyperparameters, e.g. with_params(ease_fit, lam=200)."""
     return lambda histories, n_items: fit(histories, n_items, **params)
+
+
+NORM = "minmax"   # how component scores are put on a common scale before mixing: "minmax" or "rank"
 
 
 def _minmax_rows(S: np.ndarray) -> np.ndarray:
@@ -311,13 +331,28 @@ def _minmax_rows(S: np.ndarray) -> np.ndarray:
     return np.divide(S - lo, rng, out=np.zeros_like(S), where=rng > 0)
 
 
+def _rank_rows(S: np.ndarray) -> np.ndarray:
+    """Per-user percentile rank in [0, 1] (ties share the average rank).
+
+    Tried because softmax scores (LSTM) are very peaked under min-max; on seed 0 it gave the same
+    hybrid as min-max (weights collapse to the LSTM), so min-max stays the default.
+    """
+    from scipy.stats import rankdata
+    R = rankdata(S, axis=1, method="average").astype(np.float32)
+    return (R - 1) / max(S.shape[1] - 1, 1)
+
+
+def normalize_rows(S: np.ndarray, norm: str | None = None) -> np.ndarray:
+    return _rank_rows(S) if (norm or NORM) == "rank" else _minmax_rows(S)
+
+
 def hybrid_fit(fits: dict[str, Fit], weights: dict[str, float]) -> Fit:
-    """Weighted sum of per-user min-max normalised component scores."""
+    """Weighted sum of per-user normalised component scores (see NORM)."""
     def fit(histories, n_items):
         scorers = {k: fits[k](histories, n_items) for k in weights}
 
         def score(history):
-            return sum(w * _minmax_rows(np.asarray(scorers[k](history), np.float32)[None])[0]
+            return sum(w * normalize_rows(np.asarray(scorers[k](history), np.float32)[None])[0]
                        for k, w in weights.items())
         return score
     return fit
@@ -434,9 +469,9 @@ def simplex_grid(n: int, step: float = 0.1) -> list[tuple[float, ...]]:
 
 
 def component_matrices(fits: dict[str, Fit], data: Dataset, stage: str) -> dict[str, np.ndarray]:
-    """Per-user min-max normalised score matrices for each component (computed once)."""
+    """Per-user normalised (see NORM) score matrices for each component (computed once)."""
     histories, _ = data.stage(stage)
-    return {k: _minmax_rows(score_matrix(f(histories, data.n_items), histories, data.n_items))
+    return {k: normalize_rows(score_matrix(f(histories, data.n_items), histories, data.n_items))
             for k, f in fits.items()}
 
 
