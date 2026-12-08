@@ -1,0 +1,317 @@
+"""Streamlit demo for the AI music recommender.
+
+Run from the repo root:  streamlit run app.py
+"""
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "cnn"))
+import improved_recommendations as ir  # noqa: E402
+import personalize as P  # noqa: E402
+
+AUDIO_DIR = ROOT / "datasets" / "music4all" / "audios"
+EXAMPLE_IDS = {
+    "Dance-pop example": "cdU4raLxkAChxEE4",
+}
+# Example profile. "Massive Attack - Mezzanine" is not in the 5,000-song catalog, so Teardrop stands in.
+EXAMPLE_SONGS = [
+    "Nirvana - Come as You Are",
+    "Massive Attack - Teardrop",
+    "Coldplay - Paradise",
+    "Lana Del Rey - Blue Jeans",
+]
+MODES = {"A or B?": "pairwise", "Like": "pointwise"}
+BETAS = {"pairwise": P.BETA_PAIRS, "pointwise": P.BETA}
+SHOW_TOP = 10
+
+st.set_page_config(page_title="AI Music Recommender demo", page_icon=":material/music_note:", layout="wide")
+
+
+# --------------------------------------------------------------------------- cached loaders
+
+@st.cache_resource(show_spinner="Loading song catalog...")
+def load_songs() -> pd.DataFrame:
+    """Load the catalog once and make recommend_hybrid reuse it on every call."""
+    songs = ir._load_catalog()
+    ir._load_catalog = lambda: songs  # avoid re-reading CSVs per click
+    return songs
+
+
+@st.cache_data(show_spinner=False, max_entries=256)
+def recommend(song_id: str, top_n: int):
+    return ir.recommend_hybrid(song_id, top_n=top_n)
+
+
+@st.cache_resource(show_spinner="Training the model (about 20 seconds the first time)...")
+def load_model() -> P.Model:
+    return P.load_model()
+
+
+@st.cache_data(show_spinner=False, max_entries=64)
+def profile_for(_model: P.Model, picks: tuple[int, ...]) -> P.Profile:
+    return P.build_profile(_model, list(picks))
+
+
+# --------------------------------------------------------------------------- feedback state
+
+def reset_feedback():
+    st.session_state.fb_liked = []      # item ids liked in "Like" mode
+    st.session_state.fb_pairs = []      # (winner item, loser item) in "A or B?" mode
+    st.session_state.fb_pair = None     # the A/B question currently shown
+    st.session_state.fb_asked = set()
+    st.session_state.fb_skips = 0
+
+
+def use_example_profile(model):
+    st.session_state.picks = [n for n in EXAMPLE_SONGS if n in model.names]
+    reset_feedback()
+
+
+def answer_pair(winner: int, loser: int):
+    st.session_state.fb_pairs.append((winner, loser))
+    st.session_state.fb_asked.add((min(winner, loser), max(winner, loser)))
+    st.session_state.fb_pair = None
+
+
+def skip_pair(a: int, b: int):
+    st.session_state.fb_asked.add((min(a, b), max(a, b)))
+    st.session_state.fb_skips += 1
+    st.session_state.fb_pair = None
+
+
+def play(item_id: str, name: str):
+    st.session_state.now_playing = (item_id, name)
+
+
+def toggle_like(item: int):
+    liked = st.session_state.fb_liked
+    if item in liked:
+        liked.remove(item)
+    else:
+        liked.append(item)
+
+
+if "fb_liked" not in st.session_state:
+    reset_feedback()
+st.session_state.setdefault("seed_id", next(iter(EXAMPLE_IDS.values())))
+
+
+# --------------------------------------------------------------------------- page
+
+songs = load_songs()
+labels = songs.apply(lambda r: f"{r['artist']} – {r['song']}", axis=1)
+label_to_id = dict(zip(labels, songs["id"]))
+id_to_label = dict(zip(songs["id"], labels))
+
+st.title("AI music recommender")
+tab1, tab2 = st.tabs(["Find similar songs", "Your taste profile"], on_change="rerun", key="section")
+
+if tab1.open:
+    with tab1:
+        st.caption(
+            "Pick a seed song. Candidates are filtered to dance/electronic styles, the seed's "
+            "artist is excluded, and songs are ranked by 65% audio-feature closeness + 35% tag overlap."
+        )
+
+        c1, c2 = st.columns([3, 1])
+        with c2:
+            top_n = st.slider("Recommendations", 5, 20, 10)
+            for name, sid in EXAMPLE_IDS.items():
+                if sid in id_to_label and st.button(name):
+                    st.session_state.seed_id = sid
+        with c1:
+            options = sorted(label_to_id)
+            current = id_to_label.get(st.session_state.seed_id, options[0])
+            choice = st.selectbox("Seed song", options, index=options.index(current))
+            st.session_state.seed_id = label_to_id[choice]
+
+        seed_id = st.session_state.seed_id
+        try:
+            target, recs = recommend(seed_id, top_n)
+        except ValueError as e:
+            st.warning(str(e))
+            st.stop()
+
+        st.subheader(f"Seed: {target['artist']} – {target['song']}")
+        st.write(f"**Genres:** {target['genres']}  \n**Tags:** {target['tags']}")
+        audio = AUDIO_DIR / f"{seed_id}.mp3"
+        if audio.exists():
+            st.audio(str(audio), alt=f"Preview of {target['song']} by {target['artist']}")
+
+        recs = recs.copy()
+        recs.insert(0, "rank", range(1, len(recs) + 1))
+        st.dataframe(
+            recs[["rank", "artist", "song", "genres", "recommendation_score",
+                  "audio_feature_similarity", "tag_similarity"]],
+            hide_index=True,
+            width="stretch",
+            alt=f"Top {len(recs)} songs similar to {target['song']}, ranked by recommendation score",
+        )
+
+        st.markdown("**Why these songs?** Weighted score contribution per result")
+        chart = pd.DataFrame(
+            {
+                "Audio features (65%)": 0.65 * recs["audio_feature_similarity"],
+                "Tags/genres (35%)": 0.35 * recs["tag_similarity"],
+            }
+        )
+        chart.index = [f"{r}. {s}" for r, s in zip(recs["rank"], recs["song"])]
+        st.bar_chart(
+            chart,
+            horizontal=True,
+            alt="Stacked bars splitting each recommendation's score into audio-feature and tag contributions",
+        )
+
+        with st.expander("Hear a recommendation"):
+            pick = st.selectbox("Song", recs["song"] + " – " + recs["artist"], key="rec_pick")
+            rid = recs.loc[(recs["song"] + " – " + recs["artist"]) == pick, "id"].iloc[0]
+            path = AUDIO_DIR / f"{rid}.mp3"
+            if path.exists():
+                st.audio(str(path), alt=f"Preview of {pick}")
+            else:
+                st.info("Audio file not found locally.")
+
+if tab2.open:
+    with tab2:
+        model = load_model()
+        name_to_idx = {n: i for i, n in enumerate(model.names)}
+
+        st.caption(
+            "Pick a few songs you like. The team's hybrid (CNN audio embeddings + a next-song LSTM, "
+            "weights tuned on validation users) ranks every other song. Then give feedback, either by "
+            "choosing between pairs of songs or by liking songs in the list, and a reward model re-ranks "
+            "the results around your answers."
+        )
+
+        c1, c2 = st.columns([4, 1], vertical_alignment="bottom")
+        with c1:
+            chosen = st.multiselect(
+                "Songs you like (order matters)",
+                list(name_to_idx),
+                key="picks",
+                max_selections=10,
+                on_change=reset_feedback,
+                placeholder="Search for songs...",
+            )
+        with c2:
+            st.button("Use an example", on_click=use_example_profile, args=(model,), width="stretch")
+
+        if len(chosen) < 2:
+            st.info("Pick at least two songs, or use the example profile.", icon=":material/queue_music:")
+            st.stop()
+
+        picks = [name_to_idx[n] for n in chosen]
+        profile = profile_for(model, tuple(picks))
+
+        cc1, cc2 = st.columns([2, 2])
+        with cc1:
+            mode = st.segmented_control(
+                "Feedback type", list(MODES), default="A or B?", key="mode", on_change=reset_feedback
+            )
+        condition = MODES[mode or "A or B?"]
+        with cc2:
+            beta = st.slider(
+                "Feedback strength",
+                0.0, 2.0, BETAS[condition], 0.01,
+                key=f"beta_{condition}",
+                help=f"Default {BETAS[condition]}. "
+                + " Tuned on validation users. Raise it to let your answers reshuffle the list more, "
+                "but values above about 0.2 hurt ranking quality in offline tests.",
+            )
+
+        liked = [i for i in st.session_state.fb_liked if i not in picks]
+        pairs = [(w, l) for w, l in st.session_state.fb_pairs if w not in picks and l not in picks]
+        if condition == "pairwise":
+            order, feedback = P.rerank_pairs(profile, pairs, beta)
+            n_answers = len(pairs)
+        else:
+            order, feedback = P.rerank_likes(profile, liked, beta)
+            n_answers = len(liked)
+        initial_rank = np.empty(model.n_items, dtype=int)
+        initial_rank[profile.order] = np.arange(model.n_items)
+
+        now = st.session_state.get("now_playing")
+        if now:
+            audio_path = AUDIO_DIR / f"{now[0]}.mp3"
+            if audio_path.exists():
+                st.caption(f"Now playing: {now[1]}")
+                st.audio(str(audio_path), autoplay=True, alt=f"Preview of {now[1]}")
+            else:
+                st.warning(f"Audio file for {now[1]} not found locally.")
+
+        def play_button(item: int, key: str):
+            st.button("", icon=":material/play_arrow:", key=key, on_click=play,
+                      args=(model.ids[item], model.names[item]), help="Play preview")
+
+        left, right = st.columns([1, 1], gap="large")
+
+        with left:
+            st.subheader("Your recommendations")
+            st.caption(f"{n_answers} answer{'' if n_answers == 1 else 's'} so far.")
+            top = order[:SHOW_TOP]
+            for rank, item in enumerate(top, start=1):
+                item = int(item)
+                moved = int(initial_rank[item]) + 1 - rank
+                move = f"up {moved}" if moved > 0 else f"down {-moved}" if moved < 0 else "same"
+                row = st.columns([0.6, 0.8, 5, 1.6, 0.8] if condition == "pointwise" else [0.6, 0.8, 5, 1.6],
+                                 vertical_alignment="center")
+                row[0].write(f"**{rank}**")
+                with row[1]:
+                    play_button(item, f"play_{item}")
+                row[2].write(model.names[item])
+                row[3].caption(move)
+                if condition == "pointwise":
+                    row[4].button("", icon=":material/thumb_up:", key=f"like_{item}", on_click=toggle_like,
+                                  args=(item,), type="primary" if item in liked else "secondary",
+                                  help="Like (click again to undo)")
+
+        with right:
+            if condition == "pairwise":
+                st.subheader("Which would you rather hear?")
+                if st.session_state.fb_pair is None:
+                    rng = np.random.default_rng(len(st.session_state.fb_asked) + st.session_state.fb_skips)
+                    st.session_state.fb_pair = P.pick_pair(order, st.session_state.fb_asked, rng)
+                pair = st.session_state.fb_pair
+                if pair is None:
+                    st.info("No more new pairs to ask.")
+                else:
+                    a, b = pair
+                    for tag, x, y, icon in (("a", a, b, "looks_one"), ("b", b, a, "looks_two")):
+                        pc = st.columns([1, 6], vertical_alignment="center")
+                        with pc[0]:
+                            play_button(x, f"pair_play_{tag}")
+                        pc[1].button(model.names[x], key=f"pair_{tag}", on_click=answer_pair,
+                                     args=(x, y), icon=f":material/{icon}:", width="stretch")
+                    st.button("Skip this pair", key="pair_skip", on_click=skip_pair, args=(a, b),
+                              type="tertiary")
+            else:
+                st.subheader("Like songs")
+                st.caption("Click the thumb next to songs you like. The reward model treats them as positives "
+                           "and the other top candidates as implicit negatives.")
+            st.button("Start over", on_click=reset_feedback, icon=":material/restart_alt:")
+
+        st.markdown("**Why these songs?** Score contribution per result")
+        contrib = pd.DataFrame(
+            {
+                **{f"{n} ({w:.0%})": w * profile.comps[n][top] for n, w in P.WEIGHTS.items() if w > 0},
+                "Your feedback": feedback[top],
+            }
+        )
+        contrib.index = [f"{r}. {model.names[i]}" for r, i in enumerate(top, start=1)]
+        st.bar_chart(
+            contrib,
+            horizontal=True,
+            alt="Stacked bars showing how the LSTM score and your feedback each contribute to the score "
+            "of the top recommendations",
+        )
+        st.caption(
+            "Caution: in offline tests, feedback gave little or no ranking gain with this model. Like mode scored "
+            "below the LSTM alone in HybridSystem.ipynb (NDCG@10 0.0845 vs 0.0974); A-or-B at its tuned strength "
+            "was not significantly better on test users (see rlhf/pairwise_beta_tuning.csv)."
+        )

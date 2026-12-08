@@ -224,3 +224,6 @@ datasets/
 
 # Intermediate CNN embedding chunks (merged output: cnn/full_catalog_embeddings.npy)
 embedding_chunks/
+
+.agents/
+.claude/
