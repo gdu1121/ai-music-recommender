@@ -5,7 +5,7 @@ Hybrid AI music recommendation system using CNN, content filtering, collaborativ
 
 Run the recommendation test from the project directory:
 
-```bash
+```powershell
 python cnn/improved_recommendations.py
 ```
 
@@ -18,6 +18,49 @@ then combines:
 
 The script does not use CNN embedding similarity because the saved embeddings
 produced near-identical scores for unrelated songs.
+
+## Leakage-safe CNN recommendation test
+
+Run the CNN-only test from the project directory:
+
+```powershell
+python cnn/cnn_recommendation_test.py
+```
+
+It holds out the target artist and duplicate-audio groups, tunes only on a
+group-separated validation split, and reports held-out genre accuracy.
+Recommendations are limited to English-language pop released within ten years
+of "Beauty and a Beat" (2012), then ranked by CNN embedding similarity.
+
+## CNN + LSTM + RLHF hybrid
+
+Open [HybridSystem.ipynb](HybridSystem.ipynb) from the project directory to run
+the hybrid temporal evaluation. It combines precomputed CNN audio embeddings,
+a next-item LSTM initialized from the CNN vectors, and the pointwise feedback
+reward model in `rlhf/rlhf_lib.py`. The notebook's default history path is
+`datasets/music4all/listening_history.csv`; change `HISTORY_PATH` if your
+Music4All copy is elsewhere. The CNN embedding files must be present in `cnn/`.
+
+The evaluator chooses its candidate catalog from training events only, uses
+chronological 70/10/20 user-history splits, and divides validation events into
+separate subsets for blend tuning, simulated reward feedback, and RLHF-strength
+tuning. It fits on train + validation before evaluating the test split once.
+The RLHF component models offline pointwise feedback; it is not policy-gradient
+RL or live-user feedback. Since the history contains no explicit dislikes, the
+reward model treats unobserved candidates as implicit negatives.
+
+The notebook also runs seed-song recommendations for five example tracks,
+filtering by English language, matching primary genre, and a release year within
+ten years of the catalog entry. Seed-only requests have no personalized RLHF
+feedback. In the current Music4All catalog, "Gentleman" by Shawn Mendes and
+"RIP" by Bring Me the Horizon are unavailable; "Take Me Home, Country Roads"
+resolves to a 1997 catalog entry, not its original release year.
+
+Run the focused leakage and sequence tests from this directory:
+
+```powershell
+python -m unittest discover -s tests -p test_hybrid_model.py
+```
 
 ## Datasets
 
