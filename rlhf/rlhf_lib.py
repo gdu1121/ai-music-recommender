@@ -2,14 +2,14 @@
 
 Setup
 -----
-- Base policy: the tuned hybrid (CF + Audio + Seq) from evaluation/eval_lib.py, with no feedback.
+- Base policy: the tuned hybrid (CF, Audio, Seq, CNN) from evaluation/eval_lib.py, with no feedback.
 - Simulated users: each user's later listens (their test songs from Music4All-Onion) are split at
   random into two halves.
     * half A is what the user liked: used to answer feedback questions.
     * half B is held out: NDCG@10 is measured on B only, so feedback can never leak the answer.
   A liked song's utility is log(1 + number of times the user played it); everything else is 0.
 - Reward model: r(u, s) = w . phi(u, s), where phi holds the song's z-scored component scores
-  (CF, audio, sequence, popularity, optionally a few audio-embedding dimensions) among the user's
+  (CF, audio, CNN, sequence, popularity, optionally a few audio-embedding dimensions) among the user's
   top candidates. w starts at 0 and is learned per user from that user's own feedback.
 - Policy step: re-rank the hybrid's top `pool_size` songs by  base_score + beta * r(u, s).
   beta is tuned on the validation stage.

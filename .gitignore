@@ -221,3 +221,6 @@ __marimo__/
 
 # Datasets included in repo
 datasets/
+
+# Intermediate CNN embedding chunks (merged output: cnn/full_catalog_embeddings.npy)
+embedding_chunks/

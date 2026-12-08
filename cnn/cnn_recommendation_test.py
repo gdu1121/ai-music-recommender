@@ -11,8 +11,8 @@ from tensorflow.keras.callbacks import EarlyStopping
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PROJECT_DIR = ROOT / "ai-music-recommender"
 DATA_DIR = ROOT / "music4all" / "music4all"
+AUDIT_PATH = Path(__file__).resolve().with_name("music4all_duplicate_audio_audit.csv")
 TARGET_ID = "cdU4raLxkAChxEE4"
 YEAR_WINDOW = 10
 GENRES = (
@@ -116,7 +116,7 @@ def load_catalog() -> pd.DataFrame:
 
 def add_leakage_groups(catalog: pd.DataFrame) -> np.ndarray:
     audit = pd.read_csv(
-        PROJECT_DIR / "music4all_duplicate_audio_audit.csv",
+        AUDIT_PATH,
         usecols=["id", "audio_hash"],
         dtype={"id": str, "audio_hash": str},
     ).drop_duplicates("id")
