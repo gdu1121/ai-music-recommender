@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c0e12">
+  <title>Pulse — Hybrid Music Intelligence</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0c0e12;
+      --panel: #15181e;
+      --panel-raised: #1b1f27;
+      --line: #292e37;
+      --text: #f3f4ef;
+      --muted: #8d929c;
+      --lime: #cdf36c;
+      --lime-dark: #a7d94b;
+      --orange: #f49b72;
+      --blue: #8bafff;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-width: 320px;
+      background:
+        radial-gradient(ellipse at 82% -12%, rgba(205, 243, 108, .10), transparent 34rem),
+        var(--bg);
+      color: var(--text);
+      font: 14px/1.5 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+
+    button { font: inherit; }
+    .shell { max-width: 1160px; margin: 0 auto; padding: 26px 34px 42px; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+    .brand { display: flex; align-items: center; gap: 11px; font-size: 15px; font-weight: 750; letter-spacing: .12em; }
+    .brand-mark {
+      display: grid; width: 34px; height: 34px; place-items: center;
+      border: 1px solid rgba(205,243,108,.45); border-radius: 11px; color: var(--lime);
+      background: rgba(205,243,108,.08);
+    }
+    .brand-mark svg { width: 19px; height: 19px; }
+    .top-right { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
+    .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--lime); box-shadow: 0 0 13px rgba(205,243,108,.65); }
+    .eyebrow { color: var(--lime); font-size: 10px; font-weight: 750; letter-spacing: .18em; text-transform: uppercase; }
+
+    .intro { display: grid; grid-template-columns: 1fr 400px; gap: 60px; align-items: end; padding: 72px 0 40px; }
+    h1 { margin: 13px 0 15px; max-width: 680px; font-size: clamp(42px, 6vw, 67px); line-height: .99; letter-spacing: -.055em; font-weight: 720; }
+    h1 span { color: var(--lime); }
+    .intro-copy { max-width: 560px; margin: 0; color: #a4a8b0; font-size: 15px; line-height: 1.75; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 25px; }
+    .button {
+      min-height: 43px; padding: 0 17px; border: 1px solid var(--line); border-radius: 9px;
+      color: var(--text); background: var(--panel); cursor: pointer; transition: .18s ease;
+    }
+    .button:hover { border-color: #59614b; transform: translateY(-1px); }
+    .button:disabled { opacity: .4; cursor: not-allowed; transform: none; }
+    .button-primary { border-color: var(--lime); color: #15190f; background: var(--lime); font-weight: 750; }
+    .button-primary:hover { border-color: #e2ff9f; background: #e2ff9f; }
+    .button-live { display: inline-flex; align-items: center; gap: 8px; }
+    .button-live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #f77777; }
+
+    .player-card {
+      position: relative; overflow: hidden; min-height: 212px; padding: 21px;
+      border: 1px solid #343943; border-radius: 15px;
+      background: linear-gradient(135deg, rgba(205,243,108,.12), transparent 56%), var(--panel);
+    }
+    .player-card::after {
+      position: absolute; right: -42px; bottom: -96px; width: 235px; height: 235px;
+      border: 1px solid rgba(205,243,108,.12); border-radius: 50%; content: "";
+      box-shadow: 0 0 0 24px rgba(205,243,108,.025), 0 0 0 50px rgba(205,243,108,.02);
+    }
+    .player-head { display: flex; justify-content: space-between; color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .13em; text-transform: uppercase; }
+    .live-label { display: inline-flex; align-items: center; gap: 7px; color: var(--lime); }
+    .live-label .status-dot { width: 6px; height: 6px; }
+    .player-main { position: relative; z-index: 1; display: flex; align-items: end; justify-content: space-between; gap: 14px; margin-top: 27px; }
+    .track-artist { color: var(--lime); font-size: 11px; font-weight: 650; letter-spacing: .04em; }
+    .track-title { max-width: 250px; margin-top: 5px; font-size: 22px; line-height: 1.16; font-weight: 690; letter-spacing: -.035em; overflow-wrap: anywhere; }
+    .wave { display: flex; align-items: center; gap: 3px; height: 38px; flex: 0 0 auto; }
+    .wave i { display: block; width: 3px; height: 30%; border-radius: 9px; background: var(--lime); opacity: .9; animation: pulse 1s ease-in-out infinite alternate; }
+    .wave i:nth-child(3n) { animation-delay: -.6s; }
+    .wave i:nth-child(3n + 1) { animation-delay: -.2s; }
+    .wave i:nth-child(4n) { animation-delay: -.9s; }
+    .wave i:nth-child(5n) { animation-delay: -.4s; }
+    @keyframes pulse { to { height: 92%; opacity: .48; } }
+    .player-foot { position: relative; z-index: 1; display: flex; justify-content: space-between; margin-top: 21px; color: var(--muted); font-size: 11px; }
+
+    .section-heading { display: flex; align-items: end; justify-content: space-between; gap: 20px; margin: 9px 0 17px; }
+    h2 { margin: 4px 0 0; font-size: 23px; letter-spacing: -.035em; }
+    .subtle { color: var(--muted); font-size: 12px; }
+    .dashboard { display: grid; grid-template-columns: .9fr 1.35fr; gap: 16px; }
+    .panel { min-width: 0; padding: 21px; border: 1px solid var(--line); border-radius: 13px; background: rgba(21,24,30,.88); }
+    .panel-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 17px; }
+    .panel-title strong { font-size: 13px; font-weight: 680; }
+    .count { color: var(--muted); font-size: 11px; }
+    .history-list { display: grid; gap: 2px; }
+    .history-row { display: grid; grid-template-columns: 24px 1fr auto; align-items: center; gap: 10px; min-height: 54px; border-bottom: 1px solid rgba(41,46,55,.7); }
+    .history-row:last-child { border-bottom: 0; }
+    .history-number { color: #666d78; font: 11px ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .history-row.latest .history-number { color: var(--lime); }
+    .history-song { min-width: 0; }
+    .history-song strong { display: block; overflow: hidden; color: #e8e9e5; font-size: 12px; font-weight: 610; text-overflow: ellipsis; white-space: nowrap; }
+    .history-song span { display: block; overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+    .genre-pill { padding: 4px 7px; border: 1px solid #353b45; border-radius: 6px; color: #b6bdc7; font-size: 9px; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
+    .history-empty { display: grid; min-height: 270px; place-items: center; color: #737985; text-align: center; }
+    .history-empty span { display: block; margin-top: 5px; font-size: 11px; }
+    .recommendations { display: grid; gap: 9px; }
+    .recommendation {
+      display: grid; grid-template-columns: 38px minmax(0,1fr) 92px; align-items: center; gap: 13px;
+      min-height: 68px; padding: 10px 12px; border: 1px solid #272c34; border-radius: 9px;
+      background: linear-gradient(100deg, rgba(255,255,255,.025), transparent);
+    }
+    .album {
+      display: grid; width: 38px; height: 38px; place-items: center; border: 1px solid rgba(205,243,108,.2);
+      border-radius: 8px; color: var(--lime); background: linear-gradient(135deg, #303a21, #20251b);
+      font-size: 12px; font-weight: 750;
+    }
+    .recommendation:nth-child(2) .album { color: var(--orange); border-color: rgba(244,155,114,.25); background: #30221d; }
+    .recommendation:nth-child(3) .album { color: var(--blue); border-color: rgba(139,175,255,.25); background: #202638; }
+    .rec-info { min-width: 0; }
+    .rec-info strong { display: block; overflow: hidden; font-size: 12px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+    .rec-info span { display: block; overflow: hidden; margin-top: 3px; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+    .score-wrap { text-align: right; }
+    .score { color: var(--lime); font: 11px ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .score-track { overflow: hidden; height: 3px; margin-top: 7px; border-radius: 4px; background: #343942; }
+    .score-track i { display: block; height: 100%; border-radius: inherit; background: var(--lime); }
+    .recommendation-empty { display: grid; min-height: 270px; place-items: center; border: 1px dashed #30353d; border-radius: 9px; color: #7d838d; text-align: center; }
+    .recommendation-empty strong { display: block; color: #c9cbc5; font-size: 12px; font-weight: 620; }
+    .recommendation-empty span { display: block; margin-top: 5px; font-size: 11px; }
+    .loading-ring { display: inline-block; width: 13px; height: 13px; margin-right: 7px; border: 2px solid #4a523c; border-top-color: var(--lime); border-radius: 50%; animation: spin .75s linear infinite; vertical-align: -2px; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .model-strip { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 16px; padding: 14px 17px; border: 1px solid var(--line); border-radius: 10px; background: rgba(21,24,30,.66); }
+    .model-copy { display: flex; align-items: center; gap: 10px; color: #bdc1c6; font-size: 11px; }
+    .model-icon { display: grid; width: 28px; height: 28px; place-items: center; border-radius: 8px; color: var(--lime); background: rgba(205,243,108,.09); font-size: 13px; }
+    .model-copy b { color: #e5e7e1; font-weight: 640; }
+    .model-meta { color: var(--muted); font-size: 10px; text-align: right; }
+    footer { display: flex; justify-content: space-between; gap: 20px; margin-top: 29px; color: #6f747e; font-size: 10px; }
+    .error-message { margin-top: 12px; padding: 10px 12px; border: 1px solid rgba(247,119,119,.3); border-radius: 8px; color: #ffaaaa; background: rgba(247,119,119,.07); font-size: 11px; }
+
+    @media (max-width: 850px) {
+      .intro { grid-template-columns: 1fr; gap: 26px; padding-top: 53px; }
+      .player-card { max-width: 520px; }
+      .dashboard { grid-template-columns: 1fr; }
+      .history-empty, .recommendation-empty { min-height: 140px; }
+    }
+    @media (max-width: 560px) {
+      .shell { padding: 18px 16px 30px; }
+      .intro { padding-top: 44px; }
+      .top-right { font-size: 10px; }
+      .recommendation { grid-template-columns: 34px minmax(0,1fr) 70px; gap: 9px; padding: 9px; }
+      .album { width: 34px; height: 34px; }
+      .model-strip, footer { align-items: flex-start; flex-direction: column; }
+      .model-meta { text-align: left; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M3 13h3l2-7 4 13 3-10 2 4h4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        <span>PULSE</span>
+      </div>
+      <div class="top-right"><i class="status-dot"></i><span id="system-status">MODEL READY</span><span>·</span><span>LOCAL DEMO</span></div>
+    </header>
+
+    <section class="intro">
+      <div>
+        <div class="eyebrow">Hybrid listening intelligence</div>
+        <h1>Your next song,<br><span>in the right moment.</span></h1>
+        <p class="intro-copy">A live music recommender that listens to the shape of your recent playback. CNN audio similarity meets LSTM sequence patterns, with the newest genre transitions guiding what comes next.</p>
+        <div class="actions">
+          <button class="button button-primary" id="demo-start">▶ &nbsp;Start presentation demo</button>
+          <button class="button button-live" id="live-start">Connect live player</button>
+          <button class="button" id="demo-next" disabled>Next demo track &nbsp;→</button>
+          <button class="button" id="stop">Stop</button>
+        </div>
+      </div>
+      <div class="player-card">
+        <div class="player-head">
+          <span class="live-label"><i class="status-dot"></i><span id="mode-label">READY TO LISTEN</span></span>
+          <span id="source-label">WINDOWS MEDIA</span>
+        </div>
+        <div class="player-main">
+          <div>
+            <div class="track-artist" id="current-artist">Start a demo or connect your player</div>
+            <div class="track-title" id="current-title">Waiting for a track</div>
+          </div>
+          <div class="wave" aria-label="Audio activity"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+        <div class="player-foot"><span id="current-genre">No playback detected</span><span id="history-count">0 / 5 TRACKS</span></div>
+      </div>
+    </section>
+
+    <div class="section-heading">
+      <div><div class="eyebrow">Live session</div><h2>Listen. Learn. Recommend.</h2></div>
+      <div class="subtle" id="recommendation-status">Waiting for a playback signal</div>
+    </div>
+
+    <section class="dashboard">
+      <article class="panel">
+        <div class="panel-title"><strong>Recent playback</strong><span class="count" id="history-label">ORDERED · 0 TRACKS</span></div>
+        <div class="history-list" id="history-list"><div class="history-empty"><div>◌<span>Your last five tracks will appear here.</span></div></div></div>
+      </article>
+      <article class="panel">
+        <div class="panel-title"><strong>Made for what comes next</strong><span class="count" id="recommendation-count">HYBRID RANKING</span></div>
+        <div class="recommendations" id="recommendations"><div class="recommendation-empty"><div><strong>Waiting for your listening pattern</strong><span>Start the demo to build a five-track sequence.</span></div></div></div>
+      </article>
+    </section>
+
+    <div id="error-box"></div>
+    <section class="model-strip">
+      <div class="model-copy"><span class="model-icon">✳</span><span><b>Two signals, one ranking</b> &nbsp;CNN 50% + LSTM 50%</span></div>
+      <div class="model-meta">Last five plays · Recency-weighted average · Latest genre filter</div>
+    </section>
+    <footer><span>PULSE · HYBRID MUSIC RECOMMENDER</span><span>Runs locally · Playback metadata stays on this device</span></footer>
+  </main>
+
+  <script>
+    const $ = (selector) => document.querySelector(selector);
+    const historyList = $("#history-list");
+    const recommendations = $("#recommendations");
+
+    function element(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function renderHistory(tracks) {
+      historyList.replaceChildren();
+      if (!tracks.length) {
+        const empty = element("div", "history-empty");
+        const message = element("div", "", "Your last five tracks will appear here.");
+        empty.append("◌");
+        empty.appendChild(element("span", "", message.textContent));
+        historyList.appendChild(empty);
+        return;
+      }
+      tracks.forEach((track, index) => {
+        const row = element("div", `history-row${index === tracks.length - 1 ? " latest" : ""}`);
+        row.appendChild(element("span", "history-number", String(index + 1).padStart(2, "0")));
+        const song = element("div", "history-song");
+        song.appendChild(element("strong", "", track.title));
+        song.appendChild(element("span", "", track.artist || "Unknown artist"));
+        row.appendChild(song);
+        row.appendChild(element("span", "genre-pill", track.genre || "GENRE N/A"));
+        historyList.appendChild(row);
+      });
+    }
+
+    function renderRecommendations(items, status) {
+      recommendations.replaceChildren();
+      if (status === "generating") {
+        const empty = element("div", "recommendation-empty");
+        const content = element("div");
+        const title = element("strong");
+        title.appendChild(element("i", "loading-ring"));
+        title.append("Scoring the recent sequence");
+        content.appendChild(title);
+        content.appendChild(element("span", "", "The hybrid model is ranking candidates."));
+        empty.appendChild(content);
+        recommendations.appendChild(empty);
+        return;
+      }
+      if (status === "collecting") {
+        const empty = element("div", "recommendation-empty");
+        const content = element("div");
+        content.appendChild(element("strong", "", "Building the five-track context"));
+        content.appendChild(element("span", "", "Advance the demo to see genre order shape the next-song ranking."));
+        empty.appendChild(content);
+        recommendations.appendChild(empty);
+        return;
+      }
+      if (!items.length) {
+        const empty = element("div", "recommendation-empty");
+        const content = element("div");
+        content.appendChild(element("strong", "", "Waiting for your listening pattern"));
+        content.appendChild(element("span", "", status === "ready" ? "Start the demo to build a five-track sequence." : "No matching recommendations are available yet."));
+        empty.appendChild(content);
+        recommendations.appendChild(empty);
+        return;
+      }
+      items.forEach((item, index) => {
+        const row = element("div", "recommendation");
+        row.appendChild(element("span", "album", String(index + 1).padStart(2, "0")));
+        const info = element("div", "rec-info");
+        info.appendChild(element("strong", "", `${item.artist} — ${item.song}`));
+        info.appendChild(element("span", "", `${item.genres || "Similar sound"} · ${item.release || "Year unavailable"}`));
+        row.appendChild(info);
+        const scoreWrap = element("div", "score-wrap");
+        const score = Number(item.score) || 0;
+        scoreWrap.appendChild(element("div", "score", `SCORE ${score.toFixed(3)}`));
+        const track = element("div", "score-track");
+        const fill = element("i");
+        fill.style.width = `${Math.max(0, Math.min(100, score * 100))}%`;
+        track.appendChild(fill);
+        scoreWrap.appendChild(track);
+        row.appendChild(scoreWrap);
+        recommendations.appendChild(row);
+      });
+    }
+
+    function render(state) {
+      const current = state.current;
+      $("#current-title").textContent = current ? current.title : "Waiting for a track";
+      $("#current-artist").textContent = current ? (current.artist || "Unknown artist") : "Start a demo or connect your player";
+      $("#current-genre").textContent = current ? (current.genre || "Genre unavailable") : "No playback detected";
+      $("#history-count").textContent = `${state.history.length} / 5 TRACKS`;
+      $("#history-label").textContent = `ORDERED · ${state.history.length} TRACKS`;
+      $("#mode-label").textContent = state.mode === "live" ? "LIVE PLAYBACK" : state.mode === "demo" ? "PRESENTATION DEMO" : "READY TO LISTEN";
+      $("#source-label").textContent = state.mode === "demo" ? "CATALOG PLAYBACK" : "WINDOWS MEDIA";
+      $("#system-status").textContent = state.status === "generating" ? "MODEL WORKING" : state.status === "error" ? "CHECK REQUIRED" : "MODEL READY";
+      $("#recommendation-status").textContent = state.status === "generating" ? "Calculating recency-weighted similarity…" : state.status === "collecting" ? "Building five-track context…" : state.status === "ok" ? "Suggestions updated for this sequence" : state.status === "waiting_for_playback" ? "Waiting for a Windows media session" : state.status === "error" ? "Recommendation service reported an error" : "Waiting for a playback signal";
+      $("#recommendation-count").textContent = state.recommendations.length ? `${state.recommendations.length} TRACKS · RANKED` : "HYBRID RANKING";
+      renderHistory(state.history);
+      renderRecommendations(state.recommendations, state.status);
+      $("#error-box").replaceChildren();
+      if (state.error) $("#error-box").appendChild(element("div", "error-message", state.error));
+
+      const demoActive = state.mode === "demo";
+      $("#demo-next").disabled = !demoActive || state.demo_index + 1 >= state.demo_total;
+      $("#demo-next").textContent = demoActive && state.demo_index + 1 >= state.demo_total ? "Demo sequence complete" : "Next demo track  →";
+    }
+
+    async function post(path) {
+      const response = await fetch(path, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Request failed");
+      render(data);
+    }
+
+    $("#demo-start").addEventListener("click", () => post("/api/demo/start").catch(showError));
+    $("#demo-next").addEventListener("click", () => post("/api/demo/next").catch(showError));
+    $("#live-start").addEventListener("click", () => post("/api/live/start").catch(showError));
+    $("#stop").addEventListener("click", () => post("/api/stop").catch(showError));
+    function showError(error) {
+      $("#error-box").replaceChildren(element("div", "error-message", error.message));
+    }
+
+    async function refresh() {
+      try {
+        const response = await fetch("/api/state", { cache: "no-store" });
+        if (response.ok) render(await response.json());
+      } catch (error) {
+        showError(error);
+      }
+    }
+    refresh();
+    window.setInterval(refresh, 900);
+  </script>
+</body>
+</html>

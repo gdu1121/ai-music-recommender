@@ -107,6 +107,81 @@ class HybridModelTests(unittest.TestCase):
         self.assertEqual(results[0]["status"], "ok")
         self.assertEqual(results[0]["recommendations"][0]["song"], "Candidate Song")
 
+    def test_multiple_seeds_use_recency_weighted_scores_and_latest_genre(self):
+        data = hybrid_model.ev.Dataset(
+            items=["candidate-a", "candidate-b"],
+            users=["user"],
+            train=[[0]],
+            val=[[1]],
+            test=[[0]],
+            config={},
+        )
+        seed_tracks = [
+            {
+                "id": f"seed-{index}",
+                "song": f"Seed Song {index}",
+                "artist": f"Seed Artist {index}",
+                "release": 2010,
+                "primary_genre": "pop" if index < 2 else "rock",
+                "lang": "en",
+                "popularity": 50,
+                "genres": "pop" if index < 2 else "rock",
+            }
+            for index in range(5)
+        ]
+        catalog = pd.DataFrame(seed_tracks + [
+            {
+                "id": f"candidate-{suffix}",
+                "song": f"Candidate {suffix.upper()}",
+                "artist": f"Candidate Artist {suffix.upper()}",
+                "release": 2010,
+                "primary_genre": "rock",
+                "lang": "en",
+                "popularity": 40,
+                "genres": "rock",
+            }
+            for suffix in ("a", "b")
+        ])
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cnn_dir = Path(temp_dir)
+            embedding_ids = ["candidate-a", "candidate-b"] + [
+                f"seed-{index}" for index in range(5)
+            ]
+            np.save(cnn_dir / "full_catalog_embedding_ids.npy", np.array(embedding_ids))
+            np.save(
+                cnn_dir / "full_catalog_embeddings.npy",
+                np.eye(len(embedding_ids), 2, dtype=np.float32),
+            )
+
+            def score_seed(history):
+                seed_index = history[0] - data.n_items
+                return np.array(
+                    [1.0, 0.0] if seed_index < 3 else [0.0, 1.0],
+                    dtype=np.float32,
+                )
+
+            with (
+                patch.object(hybrid_model.ev, "CNN_DIR", cnn_dir),
+                patch("hybrid_model.load_catalog_metadata", return_value=catalog),
+                patch("hybrid_model.lstm_fit", return_value=score_seed),
+            ):
+                results = recommend_from_seeds(
+                    data,
+                    [("Ignored Song", None)] + [
+                        (f"Seed Song {index}", f"Seed Artist {index}")
+                        for index in range(5)
+                    ],
+                    {"CNN": 0.0, "LSTM": 1.0},
+                    n_recommendations=1,
+                )
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["status"], "ok")
+        self.assertEqual(len(results[0]["matched_tracks"]), 5)
+        self.assertEqual(results[0]["primary_genre"], "rock")
+        self.assertEqual(results[0]["recommendations"][0]["song"], "Candidate B")
+
 
 if __name__ == "__main__":
     unittest.main()

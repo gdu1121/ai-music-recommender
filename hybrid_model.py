@@ -595,19 +595,33 @@ def recommend_from_seeds(
     batch_size: int = 256,
     seed: int = 42,
 ) -> list[dict]:
-    """Recommend filtered seed-song neighbors; seed-only queries have no RLHF feedback."""
+    """Recommend seed neighbors; multiple queries form an oldest-to-newest history.
+
+    Histories use the last five songs with linearly increasing recency weights.
+    The most recent matched song supplies the genre, language, and year filters.
+    """
     if n_recommendations < 1 or year_window < 0:
         raise ValueError("n_recommendations must be positive and year_window non-negative")
     if not any(weights.get(name, 0) > 0 for name in ("CNN", "LSTM")):
         raise ValueError("At least one CNN or LSTM component weight must be positive")
 
+    history_mode = len(queries) > 1
+    history_queries = queries[-5:] if history_mode else queries
     catalog = load_catalog_metadata(history_path)
     catalog["normalized_title"] = catalog["song"].fillna("").map(_normalize_name)
     catalog["normalized_artist"] = catalog["artist"].fillna("").map(_normalize_name)
-    results: list[dict] = []
-    resolved: list[tuple[int, pd.Series]] = []
+    results: list[dict] = [{
+        "query": "recent playback history",
+        "artist": None,
+        "status": "pending",
+        "matched_tracks": [],
+        "unmatched_tracks": [],
+        "recommendations": [],
+    }] if history_mode else []
+    resolved_groups: list[tuple[int, list[pd.Series], pd.Series]] = []
+    history_matches: list[pd.Series] = []
 
-    for query_title, query_artist in queries:
+    for query_title, query_artist in history_queries:
         title_key = _normalize_name(query_title)
         if not title_key:
             raise ValueError("query titles must contain at least one alphanumeric character")
@@ -620,12 +634,18 @@ def recommend_from_seeds(
             matches["normalized_title"].str.contains(title_key, regex=False, na=False)
         ]
         if matches.empty:
-            results.append({
-                "query": query_title,
-                "artist": query_artist,
-                "status": "not_in_music4all_catalog",
-                "recommendations": [],
-            })
+            if history_mode:
+                results[0]["unmatched_tracks"].append({
+                    "song": query_title,
+                    "artist": query_artist,
+                })
+            else:
+                results.append({
+                    "query": query_title,
+                    "artist": query_artist,
+                    "status": "not_in_music4all_catalog",
+                    "recommendations": [],
+                })
             continue
 
         match = (
@@ -636,19 +656,38 @@ def recommend_from_seeds(
             )
             .iloc[0]
         )
-        results.append({
-            "query": query_title,
-            "artist": query_artist,
-            "status": "pending",
-            "matched_track": f"{match['artist']} - {match['song']}",
-            "release": match["release"],
-            "primary_genre": match["primary_genre"],
-            "language": match["lang"],
-            "recommendations": [],
-        })
-        resolved.append((len(results) - 1, match))
+        if history_mode:
+            history_matches.append(match)
+            results[0]["matched_tracks"].append(
+                f"{match['artist']} - {match['song']}"
+            )
+        else:
+            results.append({
+                "query": query_title,
+                "artist": query_artist,
+                "status": "pending",
+                "matched_track": f"{match['artist']} - {match['song']}",
+                "release": match["release"],
+                "primary_genre": match["primary_genre"],
+                "language": match["lang"],
+                "recommendations": [],
+            })
+            resolved_groups.append((len(results) - 1, [match], match))
 
-    if not resolved:
+    if history_mode:
+        if not history_matches:
+            results[0]["status"] = "not_in_music4all_catalog"
+            return results
+        latest_match = history_matches[-1]
+        results[0].update({
+            "matched_track": f"{latest_match['artist']} - {latest_match['song']}",
+            "release": latest_match["release"],
+            "primary_genre": latest_match["primary_genre"],
+            "language": latest_match["lang"],
+        })
+        resolved_groups.append((0, history_matches, history_matches[-1]))
+
+    if not resolved_groups:
         return results
 
     embedding_ids_path = ev.CNN_DIR / "full_catalog_embedding_ids.npy"
@@ -667,18 +706,29 @@ def recommend_from_seeds(
     scale = raw_candidates.std(axis=0) + 1e-8
     candidate_embeddings = (raw_candidates - mean) / scale
 
-    usable: list[tuple[int, pd.Series]] = []
     extra_ids: list[str] = []
     candidate_track_ids = set(data.items)
-    for result_index, match in resolved:
-        track_id = str(match["id"])
-        if track_id not in embedding_index:
+    usable_groups: list[tuple[int, list[pd.Series], pd.Series]] = []
+    for result_index, matches, latest_match in resolved_groups:
+        group_matches = []
+        for match in matches:
+            track_id = str(match["id"])
+            if track_id not in embedding_index:
+                if history_mode:
+                    results[result_index].setdefault("unmatched_tracks", []).append({
+                        "song": str(match["song"]),
+                        "artist": str(match["artist"]),
+                        "reason": "missing_cnn_embedding",
+                    })
+                continue
+            group_matches.append(match)
+            if track_id not in candidate_track_ids and track_id not in extra_ids:
+                extra_ids.append(track_id)
+        if group_matches:
+            usable_groups.append((result_index, group_matches, latest_match))
+        else:
             results[result_index]["status"] = "missing_cnn_embedding"
-            continue
-        usable.append((result_index, match))
-        if track_id not in candidate_track_ids and track_id not in extra_ids:
-            extra_ids.append(track_id)
-    if not usable:
+    if not usable_groups:
         return results
 
     extra_positions = [embedding_index[item] for item in extra_ids]
@@ -707,25 +757,35 @@ def recommend_from_seeds(
     item_index = {track_id: index for index, track_id in enumerate(data.items)}
     candidate_metadata = catalog.set_index("id").reindex(data.items)
 
-    for result_index, match in usable:
-        track_id = str(match["id"])
-        if track_id in item_index:
-            input_item = item_index[track_id]
-            query_embedding = candidate_embeddings[input_item]
-        else:
-            input_item = extra_item_index[track_id]
-            query_embedding = extra_embeddings[extra_item_index[track_id] - data.n_items]
+    for result_index, matches, latest_match in usable_groups:
+        seed_scores = []
+        for match in matches:
+            track_id = str(match["id"])
+            if track_id in item_index:
+                input_item = item_index[track_id]
+                query_embedding = candidate_embeddings[input_item]
+            else:
+                input_item = extra_item_index[track_id]
+                query_embedding = extra_embeddings[extra_item_index[track_id] - data.n_items]
 
-        query_norm = np.linalg.norm(query_embedding) + 1e-9
-        cnn_scores = normalized_candidates @ (query_embedding / query_norm)
-        lstm_scores = scorer([input_item])
-        combined = np.zeros(data.n_items, dtype=np.float32)
-        for name, component_scores in (("CNN", cnn_scores), ("LSTM", lstm_scores)):
-            weight = weights.get(name, 0)
-            if weight > 0:
-                normalized = ev._minmax_rows(np.asarray(component_scores, dtype=np.float32)[None])[0]
-                combined += weight * normalized
+            query_norm = np.linalg.norm(query_embedding) + 1e-9
+            cnn_scores = normalized_candidates @ (query_embedding / query_norm)
+            lstm_scores = scorer([input_item])
+            combined = np.zeros(data.n_items, dtype=np.float32)
+            for name, component_scores in (("CNN", cnn_scores), ("LSTM", lstm_scores)):
+                weight = weights.get(name, 0)
+                if weight > 0:
+                    normalized = ev._minmax_rows(
+                        np.asarray(component_scores, dtype=np.float32)[None]
+                    )[0]
+                    combined += weight * normalized
+            seed_scores.append(combined)
 
+        order_weights = np.arange(1, len(seed_scores) + 1, dtype=np.float32)
+        order_weights /= order_weights.sum()
+        combined = np.average(np.stack(seed_scores), axis=0, weights=order_weights)
+
+        match = latest_match
         source_artist = _normalize_name(str(match["artist"]))
         source_genre = str(match["primary_genre"]).casefold()
         source_language = str(match["lang"]).casefold()
@@ -745,7 +805,7 @@ def recommend_from_seeds(
         ).to_numpy() & (
             candidate_metadata["normalized_artist"].fillna("").to_numpy() != source_artist
         ) & (
-            candidate_metadata.index.to_numpy() != track_id
+            candidate_metadata.index.to_numpy() != str(match["id"])
         )
         candidates = np.flatnonzero(eligible)
         results[result_index]["candidate_count"] = int(len(candidates))

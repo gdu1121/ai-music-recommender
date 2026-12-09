@@ -56,10 +56,45 @@ feedback. In the current Music4All catalog, "Gentleman" by Shawn Mendes and
 "RIP" by Bring Me the Horizon are unavailable; "Take Me Home, Country Roads"
 resolves to a 1997 catalog entry, not its original release year.
 
+## Live Windows recommendations
+
+Install the requirements, then run this from the project directory while music
+is playing in a Windows media-session-compatible app:
+
+```powershell
+python -m pip install -r requirements.txt
+python music_watcher.py
+```
+
+The watcher polls every five seconds, tracks the latest five distinct consecutive
+songs, and prints hybrid suggestions when playback changes. Its initial CNN/LSTM
+blend is 50/50. Use `--history-path` if your Music4All files are not at the
+default sibling location; `--poll-seconds`, `--recommendations`, and `--epochs`
+can adjust polling, output size, and model training. Stop it with Ctrl+C.
+
+## Presentation demo
+
+Start the local dashboard from the project directory:
+
+```powershell
+python presentation_demo.py --epochs 1 --open-browser
+```
+
+Choose **Start presentation demo**, then advance the five catalog tracks with
+**Next demo track** to demonstrate the changing genre sequence and ranked
+recommendations. The demo scores the complete five-track sequence after it has
+been built. On first startup, it initializes TensorFlow before opening the
+dashboard. **Connect live player** switches to Windows media-session playback;
+the browser polls the dashboard while the model scores in the background. Open
+`http://127.0.0.1:8765` if the browser does not open automatically. Stop the
+local server with Ctrl+C in its terminal.
+
 Run the focused leakage and sequence tests from this directory:
 
 ```powershell
 python -m unittest discover -s tests -p test_hybrid_model.py
+python -m unittest discover -s tests -p test_music_watcher.py
+python -m unittest discover -s tests -p test_presentation_demo.py
 ```
 
 ## Datasets
