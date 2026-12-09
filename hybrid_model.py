@@ -14,7 +14,7 @@ from evaluation import eval_lib as ev
 
 
 ROOT = Path(__file__).resolve().parent
-DEFAULT_HISTORY = ROOT.parent / "music4all" / "music4all" / "listening_history.csv"
+DEFAULT_HISTORY = ROOT / "datasets" / "music4all" / "listening_history.csv"
 
 
 def build_dataset_from_events(

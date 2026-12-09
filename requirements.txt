@@ -80,4 +80,8 @@ urllib3==2.8.0
 wcwidth==0.9.4
 wheel==0.48.0
 wrapt==2.5.2
+<<<<<<< HEAD
 winrt-Windows.Media.Control==4!10.0.28000.2957
+=======
+streamlit
+>>>>>>> 7f97f1f7831f5d5a0035f00f782e9cc048cd69d9
