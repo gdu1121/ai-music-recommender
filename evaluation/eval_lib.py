@@ -6,7 +6,8 @@ compared on the same users, the same split and the same metrics.
 Protocol
 --------
 - Data: a random sample of Music4All-Onion users and their timestamped listens.
-- Candidate set: the N most-listened songs among the sampled users.
+- Candidate set: the N most-listened songs among the sampled users, counted over train-period
+  listens only (val/test-period listens never influence the catalog).
 - Each user's distinct songs, in order of first listen, are split by time into
   train (70%), validation (10%) and test (20%).
 - Stage "val":  models see train,       are scored on val songs  (use for tuning).
@@ -117,6 +118,35 @@ class Dataset:
             return [t + v for t, v in zip(self.train, self.val)], [set(t) for t in self.test]
         raise ValueError(f"stage must be 'val' or 'test', got {name!r}")
 
+    def fit_stage(self, name: str) -> list[list[int]]:
+        """Histories the models are *fitted* on. Same users as stage() here; see UserSplitDataset."""
+        return self.stage(name)[0]
+
+
+@dataclass
+class UserSplitDataset(Dataset):
+    """A split by user: models are fitted on some users and scored on other, unseen users.
+
+    - stage "val":  fit on train users' full histories;           score val users.
+    - stage "test": fit on train + val users' full histories;     score test users.
+    A scored user's history is the first `query_frac` of their songs (what the model is allowed to
+    see about them); the targets are the rest. Rows differ between stages (val users vs test users).
+    `train`/`val`/`test` of the base class are unused (empty).
+    """
+
+    fit_hist: dict = field(default_factory=dict)    # stage -> histories used to fit
+    eval_hist: dict = field(default_factory=dict)   # stage -> scored users' histories
+    eval_tgt: dict = field(default_factory=dict)    # stage -> scored users' target sets
+    eval_users: dict = field(default_factory=dict)  # stage -> Onion user ids of the scored rows
+
+    def stage(self, name: str):
+        if name not in ("val", "test"):
+            raise ValueError(f"stage must be 'val' or 'test', got {name!r}")
+        return self.eval_hist[name], self.eval_tgt[name]
+
+    def fit_stage(self, name: str) -> list[list[int]]:
+        return self.fit_hist[name]
+
 
 def build_dataset(
     seed: int = 0,
@@ -135,7 +165,8 @@ def build_dataset(
     have CNN embeddings). Give such a split its own `name` so the cache doesn't clash.
     """
     config = dict(seed=seed, n_users=n_users, n_items=n_items, min_unique=min_unique,
-                  max_unique=max_unique, frac=frac, filtered=item_filter is not None)
+                  max_unique=max_unique, frac=frac, filtered=item_filter is not None,
+                  catalog="train-period")
     name = name or f"split_seed{seed}_{n_users}u_{n_items}i"
     cache_file = CACHE / f"{name}.pkl"
     if use_cache and cache_file.exists():
@@ -148,26 +179,95 @@ def build_dataset(
     if item_filter is not None:
         first = first[first["track_id"].isin(set(item_filter))]
 
-    items = first["track_id"].value_counts().head(n_items).index.tolist()
+    # Pass 1: fix each user's time windows. A provisional catalog (most-listened songs overall)
+    # gives every user's last `max_unique` distinct songs, split frac[0] / frac[1] / rest by time.
+    # Only the three timestamps are kept; the provisional catalog is then thrown away.
+    provisional = set(first["track_id"].value_counts().head(n_items).index)
+    windows: dict[int, tuple] = {}
+    for user, g in first[first["track_id"].isin(provisional)].groupby("user_id", sort=True):
+        ts = g["timestamp"].to_numpy()[-max_unique:]
+        if len(ts) < min_unique:
+            continue
+        a, b = int(len(ts) * frac[0]), int(len(ts) * (frac[0] + frac[1]))
+        windows[int(user)] = (ts[0], ts[a], ts[b])
+
+    # Pass 2: choose the real catalog from TRAIN-PERIOD listens only (val/test-period listens
+    # never influence which songs are candidates), then cut each user's songs by the fixed windows.
+    w = first[first["user_id"].isin(windows)].copy()
+    w["c0"], w["c1"], w["c2"] = (w["user_id"].map(lambda u, i=i: windows[u][i]) for i in range(3))
+    w = w[w["timestamp"] >= w["c0"]]
+    items = w[w["timestamp"] < w["c1"]]["track_id"].value_counts().head(n_items).index.tolist()
     index = {t: i for i, t in enumerate(items)}
-    first = first[first["track_id"].isin(index)].copy()
-    first["item"] = first["track_id"].map(index).astype(int)
+    w = w[w["track_id"].isin(index)]
+    w["item"] = w["track_id"].map(index).astype(int)
 
     users, train, val, test = [], [], [], []
-    for user, seq in first.groupby("user_id", sort=True)["item"]:
-        seq = seq.tolist()[-max_unique:]
-        if len(seq) < min_unique:
+    for user, g in w.groupby("user_id", sort=True):
+        ts, it = g["timestamp"].to_numpy(), g["item"].to_numpy()
+        c1, c2 = windows[int(user)][1:]
+        tr, va, te = it[ts < c1].tolist(), it[(ts >= c1) & (ts < c2)].tolist(), it[ts >= c2].tolist()
+        if len(it) < min_unique or not va or not te:
             continue
-        a = int(len(seq) * frac[0])
-        b = int(len(seq) * (frac[0] + frac[1]))
-        users.append(int(user))
-        train.append(seq[:a])
-        val.append(seq[a:b])
-        test.append(seq[b:])
+        users.append(int(user)); train.append(tr); val.append(va); test.append(te)
 
     data = Dataset(items, users, train, val, test, config)
     save_dataset(data, cache_file)
     return data
+
+
+def build_user_split_dataset(
+    seed: int = 0,
+    n_users: int = 4000,
+    n_items: int = 3000,
+    min_unique: int = 30,
+    max_unique: int = 100,
+    user_frac: tuple[float, float] = (0.7, 0.1),
+    query_frac: float = 0.8,
+) -> UserSplitDataset:
+    """Like build_dataset, but the 70/10/20 split is over *users*, not over each user's timeline.
+
+    Sampled users are shuffled into train / val / test groups (user_frac = train, val shares).
+    The candidate catalog is chosen from the train users only. Models are fitted on whole
+    histories of the fitting users and scored on users they have never seen: each scored user
+    supplies their first `query_frac` songs as the history and the remaining songs are the targets.
+    """
+    listens = load_listens(seed, n_users).sort_values(["user_id", "timestamp"])
+    first = listens.drop_duplicates(["user_id", "track_id"])
+
+    ids = np.array(sorted(first["user_id"].unique()))
+    ids = np.random.default_rng(seed).permutation(ids)
+    a, b = int(len(ids) * user_frac[0]), int(len(ids) * (user_frac[0] + user_frac[1]))
+    group = {int(u): g for g, chunk in zip(("train", "val", "test"), (ids[:a], ids[a:b], ids[b:]))
+             for u in chunk}
+
+    train_first = first[first["user_id"].map(group) == "train"]
+    items = train_first["track_id"].value_counts().head(n_items).index.tolist()
+    index = {t: i for i, t in enumerate(items)}
+    first = first[first["track_id"].isin(index)].copy()
+    first["item"] = first["track_id"].map(index).astype(int)
+
+    seqs: dict[str, list[tuple[int, list[int]]]] = {"train": [], "val": [], "test": []}
+    for user, seq in first.groupby("user_id", sort=True)["item"]:
+        seq = seq.tolist()[-max_unique:]
+        if len(seq) >= min_unique:
+            seqs[group[int(user)]].append((int(user), seq))
+
+    def scored(g: str):
+        cut = [(u, s[:int(len(s) * query_frac)], s[int(len(s) * query_frac):]) for u, s in seqs[g]]
+        return [u for u, _, _ in cut], [h for _, h, _ in cut], [set(t) for _, _, t in cut]
+
+    full = {g: [s for _, s in seqs[g]] for g in seqs}
+    (u_val, h_val, t_val), (u_test, h_test, t_test) = scored("val"), scored("test")
+    config = dict(seed=seed, n_users=n_users, n_items=n_items, min_unique=min_unique,
+                  max_unique=max_unique, user_frac=user_frac, query_frac=query_frac, split="user")
+    return UserSplitDataset(
+        items=items, users=[u for g in seqs for u, _ in seqs[g]], train=[], val=[], test=[],
+        config=config,
+        fit_hist={"val": full["train"], "test": full["train"] + full["val"]},
+        eval_hist={"val": h_val, "test": h_test},
+        eval_tgt={"val": t_val, "test": t_test},
+        eval_users={"val": u_val, "test": u_test},
+    )
 
 
 def save_dataset(data: Dataset, path: Path) -> None:
@@ -447,7 +547,7 @@ def evaluate(fit: Fit, data: Dataset, stage: str = "val", ks=DEFAULT_KS,
              item_emb: np.ndarray | None = None) -> EvalResult:
     """Fit a model on the stage's histories and score it against the stage's targets."""
     histories, targets = data.stage(stage)
-    S = score_matrix(fit(histories, data.n_items), histories, data.n_items)
+    S = score_matrix(fit(data.fit_stage(stage), data.n_items), histories, data.n_items)
     return evaluate_scores(S, histories, targets, ks, item_emb)
 
 
@@ -471,7 +571,8 @@ def simplex_grid(n: int, step: float = 0.1) -> list[tuple[float, ...]]:
 def component_matrices(fits: dict[str, Fit], data: Dataset, stage: str) -> dict[str, np.ndarray]:
     """Per-user normalised (see NORM) score matrices for each component (computed once)."""
     histories, _ = data.stage(stage)
-    return {k: normalize_rows(score_matrix(f(histories, data.n_items), histories, data.n_items))
+    fit_hist = data.fit_stage(stage)
+    return {k: normalize_rows(score_matrix(f(fit_hist, data.n_items), histories, data.n_items))
             for k, f in fits.items()}
 
 
@@ -537,7 +638,7 @@ def model_scores(fits: dict[str, Fit], data: Dataset, weights: dict[str, dict],
     """
     histories, _ = data.stage(stage)
     mats = component_matrices(fits, data, stage)
-    out = {name: score_matrix(f(histories, data.n_items), histories, data.n_items)
+    out = {name: score_matrix(f(data.fit_stage(stage), data.n_items), histories, data.n_items)
            for name, f in (baselines or {}).items()}
     for label, w in weights.items():
         out[label] = sum(w[n] * mats[n] for n in w if w[n] > 0)
