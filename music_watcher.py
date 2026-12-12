@@ -8,7 +8,8 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from hybrid_model import DEFAULT_HISTORY, load_dataset, recommend_from_seeds
+from evaluation import eval_lib as ev
+from hybrid_model import DEFAULT_HISTORY, load_user_split_dataset, recommend_from_seeds
 
 
 Track = tuple[str, str | None]
@@ -130,8 +131,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--history-path", type=Path, default=DEFAULT_HISTORY)
     parser.add_argument("--poll-seconds", type=float, default=5)
-    parser.add_argument("--users", type=int, default=800)
-    parser.add_argument("--items", type=int, default=1200)
+    parser.add_argument("--users", type=int, default=ev.SHARED_DATA["n_users"])
+    parser.add_argument("--items", type=int, default=ev.SHARED_DATA["n_items"])
     parser.add_argument("--recommendations", type=int, default=5)
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--seed", type=int, default=42)
@@ -145,11 +146,9 @@ def parse_args() -> argparse.Namespace:
 
 async def watch(args: argparse.Namespace) -> None:
     print("Loading listening history and candidate catalog...")
-    data = load_dataset(
-        history_path=args.history_path,
+    data = load_user_split_dataset(
         n_users=args.users,
         n_items=args.items,
-        seed=args.seed,
     )
     manager, playing_status = await connect_to_media_sessions()
     history = RecentPlayback(limit=5)

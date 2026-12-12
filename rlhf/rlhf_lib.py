@@ -2,7 +2,7 @@
 
 Setup
 -----
-- Base policy: the tuned hybrid (CF, Audio, Seq, CNN) from evaluation/eval_lib.py, with no feedback.
+- Base policy: the tuned hybrid (CF, Audio, LSTM, CNN) from evaluation/eval_lib.py, with no feedback.
 - Simulated users: each user's later listens (their test songs from Music4All-Onion) are split at
   random into two halves.
     * half A is what the user liked: used to answer feedback questions.

@@ -30,7 +30,7 @@ Typical use (from a notebook in a subfolder, first: sys.path.insert(0, "..") )
     from evaluation import eval_lib as ev
     data = ev.build_dataset(seed=0)
     fits = {"CF": ev.itemknn_fit, "Audio": ev.audio_fit(ev.load_musicnn(data.items)),
-            "Seq": ev.transition_fit}
+            "LSTM": ev.transition_fit}
     table, per_user = ev.run_ablation(fits, data)
 """
 
@@ -67,6 +67,18 @@ RESULTS = ROOT / "evaluation" / "results"
 CNN_DIR = ROOT / "cnn"
 
 DEFAULT_KS = (5, 10, 20)
+
+# The one place the shared user-split data is configured. The evaluation notebooks, hybrid_model,
+# personalize.py and the demos all build their data through `shared_dataset()`, so they always
+# train and score on the same users and songs. Change a value here, not in a caller.
+SHARED_DATA = dict(
+    n_users=4000,          # random sample of Music4All-Onion users
+    n_items=3000,          # candidate songs: most-listened among train users
+    min_unique=30,         # users need at least this many distinct songs
+    max_unique=100,        # ...and only their last this-many are used
+    user_frac=(0.7, 0.1),  # train / val shares of users; the rest are test users
+    query_frac=0.8,        # scored users: first 80% of songs = history, last 20% = targets
+)
 MAIN_METRIC = "NDCG@10"
 
 
@@ -217,12 +229,12 @@ def build_dataset(
 
 def build_user_split_dataset(
     seed: int = 0,
-    n_users: int = 4000,
-    n_items: int = 3000,
-    min_unique: int = 30,
-    max_unique: int = 100,
-    user_frac: tuple[float, float] = (0.7, 0.1),
-    query_frac: float = 0.8,
+    n_users: int = SHARED_DATA["n_users"],
+    n_items: int = SHARED_DATA["n_items"],
+    min_unique: int = SHARED_DATA["min_unique"],
+    max_unique: int = SHARED_DATA["max_unique"],
+    user_frac: tuple[float, float] = SHARED_DATA["user_frac"],
+    query_frac: float = SHARED_DATA["query_frac"],
 ) -> UserSplitDataset:
     """Like build_dataset, but the 70/10/20 split is over *users*, not over each user's timeline.
 
@@ -270,6 +282,18 @@ def build_user_split_dataset(
     )
 
 
+def shared_dataset(seed: int = 0, **overrides) -> UserSplitDataset:
+    """The project's standard dataset: `build_user_split_dataset` with the SHARED_DATA settings.
+
+    Every model, notebook and demo should get its data from here. `overrides` replace individual
+    SHARED_DATA keys (e.g. n_users=500 for a quick smoke test).
+    """
+    unknown = set(overrides) - set(SHARED_DATA)
+    if unknown:
+        raise TypeError(f"unknown dataset settings: {sorted(unknown)}; valid: {sorted(SHARED_DATA)}")
+    return build_user_split_dataset(seed=seed, **{**SHARED_DATA, **overrides})
+
+
 def save_dataset(data: Dataset, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as f:
@@ -290,21 +314,33 @@ def load_musicnn(items: list[str]) -> np.ndarray:
     return (x - x.mean(axis=0)) / (x.std(axis=0) + 1e-8)
 
 
-def load_cnn(items: list[str]) -> np.ndarray:
+CNN_VERSION = "v1"   # which CNN embeddings load_cnn uses by default: "v1" or "v2" (see cnn/train_cnn_v2.py)
+
+
+def load_cnn(items: list[str], version: str | None = None) -> np.ndarray:
     """Standardised embeddings from the team's audio CNN, one row per item.
 
-    Uses cnn/full_catalog_embeddings.npy, which covers every Music4All song, so the CNN can be
-    evaluated on the same candidate set as every other model.
+    v1: cnn/full_catalog_embeddings.npy, which covers every Music4All song (CNN trained on ~1,600
+        songs from 8 genres, cnn/cnn_model.ipynb).
+    v2: cnn/v2/catalog_embeddings.npy, only the evaluation catalogs of seeds 0-2 (CNN trained on
+        ~4,800 songs from 40 genres, cnn/train_cnn_v2.py).
+    `version` defaults to the module-level CNN_VERSION.
     """
-    emb_file, ids_file = CNN_DIR / "full_catalog_embeddings.npy", CNN_DIR / "full_catalog_embedding_ids.npy"
+    version = version or CNN_VERSION
+    folder, emb_name, ids_name = {
+        "v1": (CNN_DIR, "full_catalog_embeddings.npy", "full_catalog_embedding_ids.npy"),
+        "v2": (CNN_DIR / "v2", "catalog_embeddings.npy", "catalog_embedding_ids.npy"),
+    }[version]
+    emb_file, ids_file = folder / emb_name, folder / ids_name
     for f in (emb_file, ids_file):
         if not f.exists():
-            raise FileNotFoundError(f"{f} not found; generate it with cnn/cnn_model.ipynb")
+            raise FileNotFoundError(f"{f} not found; generate it with "
+                                    + ("cnn/cnn_model.ipynb" if version == "v1" else "cnn/train_cnn_v2.py"))
     ids = np.load(ids_file, allow_pickle=True).tolist()
     pos = {t: i for i, t in enumerate(ids)}
     missing = [t for t in items if t not in pos]
     if missing:
-        raise ValueError(f"{len(missing)} items have no CNN embedding (e.g. {missing[0]})")
+        raise ValueError(f"{len(missing)} items have no CNN {version} embedding (e.g. {missing[0]})")
     x = np.load(emb_file, mmap_mode="r")[[pos[t] for t in items]].astype(np.float32)
     return (x - x.mean(axis=0)) / (x.std(axis=0) + 1e-8)
 
@@ -389,22 +425,24 @@ def transition_fit(histories: list[list[int]], n_items: int,
 def standard_components(data: Dataset, with_cnn: bool = True) -> tuple[dict[str, Fit], np.ndarray]:
     """The component models every experiment uses, so notebooks stay in sync.
 
-    CF = item-item CF, Audio = musicnn similarity, Seq = transition counts (stand-in for the
-    LSTM), CNN = the team's CNN embeddings. Returns (fits, musicnn embeddings); the embeddings
+    CF = item-item CF, Audio = musicnn similarity, LSTM = transition counts (a cheap stand-in for
+    the real LSTM, see team_components), CNN = the team's CNN embeddings. Returns (fits, musicnn embeddings); the embeddings
     are what `item_emb=` expects for the diversity metric.
     """
     musicnn = load_musicnn(data.items)
-    fits: dict[str, Fit] = {"CF": itemknn_fit, "Audio": audio_fit(musicnn), "Seq": transition_fit}
+    fits: dict[str, Fit] = {"CF": itemknn_fit, "Audio": audio_fit(musicnn), "LSTM": transition_fit}
     if with_cnn:
         fits["CNN"] = audio_fit(load_cnn(data.items))
     return fits, musicnn
 
 
 def team_components(data: Dataset, seed: int = 0, with_cnn: bool = True, cf: str = "user_knn"):
-    """standard_components with CF and Seq replaced by the team's real models.
+    """standard_components with CF and LSTM replaced by the team's real models.
 
-    CF = collaborative_filtering/cf_model.py (user-KNN), Seq = sequential/lstm_model.py (LSTM,
-    seeded). TensorFlow is imported lazily, so the stand-ins keep working without it.
+    CF = collaborative_filtering/cf_model.py (user-KNN), LSTM = sequential/lstm_model.py (seeded).
+    The LSTM's song-embedding layer is initialised from the CNN audio vectors (still trained), as
+    in hybrid_model.py; with `with_cnn=False` it starts from random embeddings instead.
+    TensorFlow is imported lazily, so the stand-ins keep working without it.
     `cf` swaps the CF component: "user_knn" (team model), "item_knn" or "ease" (this library's).
     """
     import sys
@@ -413,13 +451,33 @@ def team_components(data: Dataset, seed: int = 0, with_cnn: bool = True, cf: str
     from sequential.lstm_model import lstm_fit
     fits, emb = standard_components(data, with_cnn)
     fits["CF"] = {"user_knn": cf_fit, "item_knn": itemknn_fit, "ease": ease_fit}[cf]
-    fits["Seq"] = with_params(lstm_fit, seed=seed)
+    fits["LSTM"] = with_params(lstm_fit, seed=seed,
+                               item_embeddings=load_cnn(data.items) if with_cnn else None)
     return fits, emb
 
 
 def with_params(fit: Callable, **params) -> Fit:
     """Bind hyperparameters, e.g. with_params(ease_fit, lam=200)."""
     return lambda histories, n_items: fit(histories, n_items, **params)
+
+
+def cache_fits(fits: dict[str, Fit]) -> dict[str, Fit]:
+    """Memoise each component's fit per set of fitting histories.
+
+    The ablation and the later slicing both need the same fitted models; with this the (slow) LSTM
+    is trained once per stage instead of once per call. Valid because `data.fit_stage()` returns
+    the same list object every time.
+    """
+    def wrap(f: Fit) -> Fit:
+        memo: dict[int, tuple] = {}
+
+        def cached(histories, n_items):
+            key = id(histories)
+            if key not in memo:
+                memo[key] = (histories, f(histories, n_items))   # keep histories alive so the id stays valid
+            return memo[key][1]
+        return cached
+    return {name: wrap(f) for name, f in fits.items()}
 
 
 NORM = "minmax"   # how component scores are put on a common scale before mixing: "minmax" or "rank"
@@ -598,7 +656,7 @@ def run_ablation(fits: dict[str, Fit], data: Dataset, step: float = 0.1,
     """Ablation on the test stage. Every subset's weights are tuned on validation.
 
     Rows: optional baselines, then every non-empty subset of the components, named by its
-    members ("CF only", "CF + Seq", "CF + Audio + Seq", ...). Comparing the full set against
+    members ("CF only", "CF + LSTM", "CF + Audio + LSTM", ...). Comparing the full set against
     the subset without a component shows what that component adds.
     Returns (summary table, per-user metrics by row, tuned weights by row).
     """
@@ -607,7 +665,7 @@ def run_ablation(fits: dict[str, Fit], data: Dataset, step: float = 0.1,
     test_mats = component_matrices(fits, data, "test")
     histories, targets = data.stage("test")
 
-    # Every non-empty subset of components, named by its members (e.g. "CF + Seq"),
+    # Every non-empty subset of components, named by its members (e.g. "CF + LSTM"),
     # smallest first. Singles are the "X only" models; the full set is the full model.
     subsets: dict[str, tuple[str, ...]] = {}
     for size in range(1, len(names) + 1):
@@ -662,7 +720,9 @@ def slice_by_item_popularity(scores: dict[str, np.ndarray], data: Dataset, stage
     model's recommendations that fall in the bucket.
     """
     histories, targets = data.stage(stage)
-    bucket = popularity_buckets(histories, data.n_items, names)
+    # Popularity comes from the histories the models were fitted on (for a user split, the fitting
+    # users, not the few scored users); for the time split these are the same histories.
+    bucket = popularity_buckets(data.fit_stage(stage), data.n_items, names)
     rows = []
     for model, S in scores.items():
         recs = top_k(S, histories, k)
@@ -685,6 +745,127 @@ def slice_by_history_length(per_user: dict[str, pd.DataFrame], data: Dataset, st
     out = pd.DataFrame({m: df[metric].groupby(group, observed=True).mean() for m, df in per_user.items()}).T
     out.columns.name = f"history length ({metric})"
     return out[list(names)]
+
+
+def item_primary_genres(items: list[str]) -> list[str]:
+    """First listed genre of each song ("(none)" if it has no genre)."""
+    g = pd.read_csv(M4A / "id_genres.csv", sep="\t", index_col="id").reindex(items)["genres"].fillna("")
+    return [v.split(",")[0].strip().casefold() or "(none)" for v in g]
+
+
+def user_genre_groups(data: Dataset, stage: str = "test", top: int = 5) -> pd.DataFrame:
+    """Per scored user: dominant genre of their history and how many genres they listen to.
+
+    - `genre`: the most common primary genre in the user's history, kept for the `top` genres with
+      the most users and merged into "other" otherwise (ties: alphabetical).
+    - `breadth`: share of the history's songs *not* in that dominant genre (0 = one-genre listener).
+    - `breadth_group`: breadth in equal-sized thirds (narrow / medium / broad).
+    """
+    genre_of = np.array(item_primary_genres(data.items))
+    histories, _ = data.stage(stage)
+    dominant, breadth = [], []
+    for h in histories:
+        counts = pd.Series(genre_of[h]).value_counts()
+        counts = counts.sort_index(kind="stable").sort_values(ascending=False, kind="stable")
+        dominant.append(counts.index[0])
+        breadth.append(1 - counts.iloc[0] / len(h))
+    out = pd.DataFrame({"genre": dominant, "breadth": breadth})
+    keep = out["genre"].value_counts().head(top).index
+    out["genre"] = out["genre"].where(out["genre"].isin(keep), "other")
+    out["breadth_group"] = pd.qcut(out["breadth"].rank(method="first"), 3,
+                                   labels=["narrow", "medium", "broad"])
+    return out
+
+
+def slice_by_user_group(per_user: dict[str, pd.DataFrame], groups: pd.Series,
+                        metric: str = MAIN_METRIC) -> pd.DataFrame:
+    """Mean metric per user group. Rows: model; columns: group (the last row 'users' counts them)."""
+    table = pd.DataFrame({m: df[metric].groupby(groups.to_numpy(), observed=True).mean()
+                          for m, df in per_user.items()}).T
+    table.loc["users"] = groups.value_counts().reindex(table.columns).to_numpy()
+    return table
+
+
+# --------------------------------------------------------------------------- cold start
+
+def cold_start_items(n_items: int, frac: float = 0.2, seed: int = 0) -> np.ndarray:
+    """Boolean mask of the catalog songs treated as brand new (a random `frac` of them)."""
+    mask = np.zeros(n_items, dtype=bool)
+    mask[np.random.default_rng(seed).choice(n_items, int(n_items * frac), replace=False)] = True
+    return mask
+
+
+def evaluate_cold_start(fits: dict[str, Fit], data: Dataset, stage: str = "test", frac: float = 0.2,
+                        seed: int = 0, ks=DEFAULT_KS) -> tuple[pd.DataFrame, dict[str, pd.DataFrame], dict]:
+    """Can a model rank songs it has never seen any listens for?
+
+    A random `frac` of the catalog is the cold set. Cold songs are removed from every fitting and
+    scored history, so behaviour models (CF, LSTM, popularity) have no data on them, and a model can
+    only reach them through content (audio). Candidates are the cold songs only, and a scored user's
+    targets are their target songs that are cold (users with none are skipped). Ties are broken at
+    random, so a model with no information scores at chance rather than by catalog order (item ids
+    are sorted by popularity, which would otherwise leak popularity into the ranking).
+
+    Returns (summary table, per-user metrics by model, info dict).
+    """
+    n = data.n_items
+    cold = cold_start_items(n, frac, seed)
+    warm_only = lambda h: [i for i in h if not cold[i]]
+    fit_hist = [h for h in map(warm_only, data.fit_stage(stage)) if h]
+    histories, targets = data.stage(stage)
+    keep = [u for u, (h, t) in enumerate(zip(histories, targets))
+            if warm_only(h) and any(cold[i] for i in t)]
+    hist = [warm_only(histories[u]) for u in keep]
+    tgt = [{i for i in targets[u] if cold[i]} for u in keep]
+
+    perm = np.random.default_rng(seed + 1).permutation(n)       # shuffled columns -> random tie-breaks
+    kmax = max(ks)
+    table, per_user = {}, {}
+    for name, fit in fits.items():
+        S = score_matrix(fit(fit_hist, n), hist, n)
+        S[:, ~cold] = -np.inf
+        order = np.argsort(-S[:, perm], axis=1, kind="stable")[:, :kmax]
+        recs = perm[order]
+        per_user[name] = ranking_metrics(recs, tgt, ks)
+        table[name] = per_user[name].mean()
+    info = {"n_cold": int(cold.sum()), "n_users": len(keep),
+            "chance_hit@10": float(1 - np.mean([(1 - min(len(t), n) / cold.sum()) ** 10 for t in tgt]))}
+    return pd.DataFrame(table).T, per_user, info
+
+
+# --------------------------------------------------------------------------- plot styling
+
+# Models that are reference points rather than the team's own work: a random ranking, popularity,
+# the EASE library baseline, and musicnn (a third-party pretrained audio embedding).
+# Every other row (CF, LSTM, CNN and their blends) is "ours".
+BASELINES = frozenset({"Random", "Popularity", "EASE", "Audio only", "Audio", "Audio (musicnn)"})
+
+
+def is_baseline(name: str) -> bool:
+    return name in BASELINES
+
+
+def style_model_labels(ax, axis: str = "y") -> None:
+    """Draw our models' tick labels in bold and baseline models' in italics (axis: 'x' or 'y')."""
+    labels = ax.get_yticklabels() if axis == "y" else ax.get_xticklabels()
+    for label in labels:
+        baseline = is_baseline(label.get_text())
+        label.set_fontstyle("italic" if baseline else "normal")
+        label.set_fontweight("normal" if baseline else "bold")
+
+
+def style_legend(legend) -> None:
+    """Same bold / italic convention for the entries of a legend."""
+    for text in legend.get_texts():
+        baseline = is_baseline(text.get_text())
+        text.set_fontstyle("italic" if baseline else "normal")
+        text.set_fontweight("normal" if baseline else "bold")
+
+
+def add_model_key(fig, y: float = 0.0) -> None:
+    """Footnote explaining the bold / italic convention (put it below the axes)."""
+    fig.text(0.5, y, r"$\mathbf{Bold}$ = our models     $\mathit{Italic}$ = baselines "
+                     r"(Random, Popularity, EASE, musicnn audio)", ha="center", va="bottom", fontsize=9)
 
 
 # --------------------------------------------------------------------------- significance
@@ -735,7 +916,7 @@ def main(seed: int = 0) -> None:
 
     cols = ["P@10", "R@10", "NDCG@10", "Hit@10", "MRR@10", "coverage", "avg_pop", "diversity"]
     pd.set_option("display.width", 200)
-    print("\nTest results (stand-ins: Audio = musicnn, Seq = transition counts; CNN = team CNN embeddings)")
+    print("\nTest results (stand-ins: Audio = musicnn, LSTM = transition counts; CNN = team CNN embeddings)")
     print(table[cols].round(4))
     print("\nTuned weights (full model):", weights[" + ".join(fits)])
 
