@@ -164,6 +164,14 @@ def load_dataset(
     return data
 
 
+def load_user_split_dataset(seed: int = 0, **overrides) -> ev.UserSplitDataset:
+    """The shared training/eval data (eval_lib.SHARED_DATA): same users and songs as the notebooks.
+
+    Fit on `data.fit_stage("test")` (train + val users' full histories).
+    """
+    return ev.shared_dataset(seed, **overrides)
+
+
 def build_lstm_examples(
     histories: list[list[int]],
     n_items: int,
@@ -740,7 +748,7 @@ def recommend_from_seeds(
     extra_item_index = {
         track_id: data.n_items + index for index, track_id in enumerate(extra_ids)
     }
-    test_histories, _ = data.stage("test")
+    test_histories = data.fit_stage("test")
     scorer = lstm_fit(
         test_histories,
         data.n_items,

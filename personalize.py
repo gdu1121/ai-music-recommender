@@ -1,8 +1,8 @@
 """Personalised recommendations for the demo, built on the team's hybrid_model.py.
 
-Same protocol as HybridSystem.ipynb: Music4All listening history (800 users, 5,000 train-selected
-songs, seed 42), CNN audio embeddings, and a next-song LSTM initialised with the CNN vectors, fit on
-train + validation histories.
+Same protocol as HybridSystem.ipynb: Music4All-Onion listening history (the shared user split, eval_lib.SHARED_DATA:
+4,000 users, 3,000 train-user-selected songs, seed 0), CNN audio embeddings, and a next-song LSTM initialised with the CNN vectors, fit on
+train + validation users' histories.
 
 Two kinds of feedback re-rank the blended scores:
 - "like":     the team's pointwise reward model (hybrid_model.feedback_rerank): liked songs are positives,
@@ -22,7 +22,8 @@ import hybrid_model as H
 from evaluation import eval_lib as ev
 from rlhf import rlhf_lib as R
 
-SEED, N_USERS, N_ITEMS, MIN_UNIQUE, MIN_VAL_TARGETS = 42, 800, 5000, 30, 3
+SEED = 42                      # model seed (LSTM init)
+DATA_SEED = 0                  # shared user-split data; sizes live in eval_lib.SHARED_DATA
 LSTM_EPOCHS, MAX_LEN = 3, 50
 
 # Validation-tuned values printed by run_experiment in HybridSystem.ipynb.
@@ -49,12 +50,9 @@ class Model:
 
 
 def load_model() -> Model:
-    data = H.load_dataset(
-        n_users=N_USERS, n_items=N_ITEMS, min_unique=MIN_UNIQUE,
-        min_val_targets=MIN_VAL_TARGETS, seed=SEED,
-    )
+    data = H.load_user_split_dataset(seed=DATA_SEED)
     embeddings = ev.load_cnn(data.items)
-    histories, _ = data.stage("test")
+    histories = data.fit_stage("test")   # train + val users' full histories
     scorers = {
         "CNN": ev.audio_fit(embeddings)(histories, data.n_items),
         "LSTM": H.lstm_fit(

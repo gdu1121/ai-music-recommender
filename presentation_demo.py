@@ -17,10 +17,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from evaluation import eval_lib as ev
 from hybrid_model import (
     DEFAULT_HISTORY,
     load_catalog_metadata,
-    load_dataset,
+    load_user_split_dataset,
     recommend_from_seeds,
 )
 from music_watcher import (
@@ -335,8 +336,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--poll-seconds", type=float, default=5)
-    parser.add_argument("--users", type=int, default=800)
-    parser.add_argument("--items", type=int, default=1200)
+    parser.add_argument("--users", type=int, default=ev.SHARED_DATA["n_users"])
+    parser.add_argument("--items", type=int, default=ev.SHARED_DATA["n_items"])
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--open-browser", action="store_true")
@@ -358,11 +359,9 @@ async def serve(args: argparse.Namespace) -> None:
     print("Loading the recommendation catalog and listening histories...")
     catalog, demo_tracks = await asyncio.to_thread(build_demo_tracks, args.history_path)
     data = await asyncio.to_thread(
-        load_dataset,
-        history_path=args.history_path,
+        load_user_split_dataset,
         n_users=args.users,
         n_items=args.items,
-        seed=args.seed,
     )
     print("Initializing TensorFlow for the presentation...")
     await asyncio.to_thread(warm_model_runtime)

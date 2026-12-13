@@ -11,12 +11,15 @@ def lstm_fit(
     epochs: int = 8,
     batch_size: int = 256,
     seed: int = 0,
+    item_embeddings: np.ndarray | None = None,
 ):
     """Sequential LSTM model matching eval_lib interface.
     
     Args:
         histories: list of ordered item-id lists (0 .. n_items-1) per training user.
         n_items: total number of candidate songs.
+        item_embeddings: optional (n_items, 64) matrix (e.g. the CNN's audio vectors) used to
+            initialise the song embedding layer, which is still trained. None = random init.
     Returns:
         scorer(history: list[int]) -> np.ndarray of shape (n_items,)
     """
@@ -37,9 +40,18 @@ def lstm_fit(
     X_pad = pad_sequences(X_seq, maxlen=seq_len, padding="pre", truncating="pre", value=0)
     y_arr = np.array(y_next, dtype=np.int32)
 
+    embedding_options = {}
+    if item_embeddings is not None:
+        item_embeddings = np.asarray(item_embeddings, dtype=np.float32)
+        if item_embeddings.shape != (n_items, 64):
+            raise ValueError(f"item_embeddings must have shape {(n_items, 64)}, got {item_embeddings.shape}")
+        weights = np.zeros((n_items + 1, 64), dtype=np.float32)   # row 0 is the padding token
+        weights[1:] = item_embeddings
+        embedding_options = {"weights": [weights]}
+
     model = models.Sequential([
         layers.Input(shape=(seq_len,)),
-        layers.Embedding(input_dim=n_items + 1, output_dim=64, mask_zero=True),
+        layers.Embedding(input_dim=n_items + 1, output_dim=64, mask_zero=True, **embedding_options),
         layers.LSTM(128),
         layers.Dropout(0.2),
         layers.Dense(n_items, activation="softmax"),
