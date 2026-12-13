@@ -15,6 +15,7 @@ Pure logic, no Streamlit.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -25,6 +26,7 @@ from rlhf import rlhf_lib as R
 SEED = 42                      # model seed (LSTM init)
 DATA_SEED = 0                  # shared user-split data; sizes live in eval_lib.SHARED_DATA
 LSTM_EPOCHS, MAX_LEN = 3, 50
+LSTM_PATH = Path(__file__).resolve().parent / "models" / "demo_lstm.keras"  # trained once, reused on restart
 
 # Validation-tuned values printed by run_experiment in HybridSystem.ipynb.
 # The tuned blend is LSTM only (CNN weight 0); the CNN still feeds the feedback reward models.
@@ -57,7 +59,7 @@ def load_model() -> Model:
         "CNN": ev.audio_fit(embeddings)(histories, data.n_items),
         "LSTM": H.lstm_fit(
             histories, data.n_items, max_len=MAX_LEN, epochs=LSTM_EPOCHS, seed=SEED,
-            embedding_dim=embeddings.shape[1], item_embeddings=embeddings,
+            embedding_dim=embeddings.shape[1], item_embeddings=embeddings, model_path=LSTM_PATH,
         ),
     }
     return Model(H.load_track_names(data.items), list(data.items), scorers, histories)

@@ -48,7 +48,7 @@ def recommend(song_id: str, top_n: int):
     return ir.recommend_hybrid(song_id, top_n=top_n)
 
 
-@st.cache_resource(show_spinner="Training the model (about 20 seconds the first time)...")
+@st.cache_resource(show_spinner="Loading the model (trains once on the first run, then reuses models/demo_lstm.keras)...")
 def load_model() -> P.Model:
     return P.load_model()
 

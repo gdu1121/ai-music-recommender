@@ -208,9 +208,23 @@ def lstm_fit(
     seed: int = 42,
     item_embeddings: np.ndarray | None = None,
     extra_item_embeddings: np.ndarray | None = None,
+    model_path: str | Path | None = None,
 ) -> ev.Scorer:
-    """Fit a next-item LSTM, optionally initialized with the saved CNN item vectors."""
+    """Fit a next-item LSTM, optionally initialized with the saved CNN item vectors.
+
+    If model_path is given and the file exists, the saved model is loaded instead of training
+    (when its shapes match); otherwise the model is trained and saved there.
+    """
     import tensorflow as tf
+
+    model = None
+    extra_count = len(extra_item_embeddings) if extra_item_embeddings is not None else 0
+    if model_path is not None and Path(model_path).exists():
+        loaded = tf.keras.models.load_model(model_path, compile=False)
+        if loaded.input_shape == (None, max_len) and loaded.output_shape == (None, n_items):
+            model = loaded
+    if model is not None:
+        return _lstm_scorer(model, n_items, extra_count, max_len)
 
     inputs, targets = build_lstm_examples(histories, n_items, max_len)
     if not len(targets):
@@ -267,7 +281,13 @@ def lstm_fit(
         shuffle=True,
         verbose=0,
     )
+    if model_path is not None:
+        Path(model_path).parent.mkdir(parents=True, exist_ok=True)
+        model.save(model_path)
+    return _lstm_scorer(model, n_items, extra_count, max_len)
 
+
+def _lstm_scorer(model, n_items: int, extra_count: int, max_len: int) -> ev.Scorer:
     def score(history: list[int]) -> np.ndarray:
         if any(item < 0 or item >= n_items + extra_count for item in history):
             raise ValueError("history contains an item outside the model input catalog")
