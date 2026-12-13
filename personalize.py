@@ -124,6 +124,29 @@ def rerank_pairs(profile: Profile, pairs: list[tuple[int, int]], beta: float = B
     return _finish(profile, feedback)
 
 
+def artist_of(name: str) -> str:
+    return name.split(" - ", 1)[0]
+
+
+def diversify(order: np.ndarray, names: list[str], max_per_artist: int) -> np.ndarray:
+    """Re-order so no artist holds more than max_per_artist slots in a row of the ranking.
+
+    Greedy and stable: walk the ranking best first and push a song back (keeping its relative order)
+    once its artist already has max_per_artist songs placed. Deferred songs follow the rest, so
+    nothing is dropped. Only affects what is shown; it does not change the model's scores.
+    """
+    counts: dict[str, int] = {}
+    keep, deferred = [], []
+    for item in order:
+        artist = artist_of(names[int(item)])
+        if counts.get(artist, 0) < max_per_artist:
+            counts[artist] = counts.get(artist, 0) + 1
+            keep.append(item)
+        else:
+            deferred.append(item)
+    return np.asarray(keep + deferred, dtype=order.dtype)
+
+
 def pick_pair(order: np.ndarray, asked: set, rng: np.random.Generator) -> tuple[int, int] | None:
     """A random pair from the current top-SHOW songs that has not been asked yet."""
     top = order[:SHOW]

@@ -19,12 +19,12 @@ AUDIO_DIR = ROOT / "datasets" / "music4all" / "audios"
 EXAMPLE_IDS = {
     "Dance-pop example": "cdU4raLxkAChxEE4",
 }
-# Example profile. "Massive Attack - Mezzanine" is not in the 5,000-song catalog, so Teardrop stands in.
+# Example profile: four artists from different genres, so the recommendations stay varied.
 EXAMPLE_SONGS = [
-    "Nirvana - Come as You Are",
-    "Massive Attack - Teardrop",
-    "Coldplay - Paradise",
-    "Lana Del Rey - Blue Jeans",
+    "Arctic Monkeys - Fluorescent Adolescent",
+    "Daft Punk - One More Time",
+    "Eminem - Not Afraid",
+    "Fleetwood Mac - Landslide",
 ]
 MODES = {"A or B?": "pairwise", "Like": "pointwise"}
 BETAS = {"pairwise": P.BETA_PAIRS, "pointwise": P.BETA}
@@ -48,7 +48,7 @@ def recommend(song_id: str, top_n: int):
     return ir.recommend_hybrid(song_id, top_n=top_n)
 
 
-@st.cache_resource(show_spinner="Loading the model (trains once on the first run, then reuses models/demo_lstm.keras)...")
+@st.cache_resource(show_spinner="Loading the model...")
 def load_model() -> P.Model:
     return P.load_model()
 
@@ -225,6 +225,14 @@ if tab2.open:
                 "but values above about 0.2 hurt ranking quality in offline tests.",
             )
 
+        with cc2:
+            max_per_artist = st.slider(
+                "Max songs per artist", 1, 10, 2,
+                help="The model tends to fill the list with other songs by the artists you picked. "
+                "This caps how many slots one artist can take; extra songs move down the list, "
+                "none are removed. Set to 10 for the raw ranking.",
+            )
+
         liked = [i for i in st.session_state.fb_liked if i not in picks]
         pairs = [(w, l) for w, l in st.session_state.fb_pairs if w not in picks and l not in picks]
         if condition == "pairwise":
@@ -233,8 +241,10 @@ if tab2.open:
         else:
             order, feedback = P.rerank_likes(profile, liked, beta)
             n_answers = len(liked)
+        order = P.diversify(order, model.names, max_per_artist)
+        initial_order = P.diversify(profile.order, model.names, max_per_artist)
         initial_rank = np.empty(model.n_items, dtype=int)
-        initial_rank[profile.order] = np.arange(model.n_items)
+        initial_rank[initial_order] = np.arange(model.n_items)
 
         now = st.session_state.get("now_playing")
         if now:
