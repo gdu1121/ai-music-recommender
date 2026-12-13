@@ -21,6 +21,14 @@ Feedback conditions (compared at the same number of user interactions)
 - "pairwise-active":  like pairwise, but asks the pair the current model is least sure about
 Pairs of equally-valued songs (e.g. both unheard) carry no information; they use up an
 interaction but give no training pair.
+
+Reward heads
+------------
+- linear (default): w . phi, with w learned per user from scratch.
+- neural (`net=RewardNet`): a small MLP is pretrained on pooled pairwise feedback from *other*
+  (validation-stage) users. It turns phi into richer features [phi, hidden units, net score]; each
+  user still fits only a small linear head on those features from their own feedback. w starts at
+  0, so with no feedback the ranking is still exactly the hybrid's.
 """
 
 from __future__ import annotations
@@ -62,7 +70,7 @@ class Context:
 
 def build_context(data: ev.Dataset, fits: dict[str, ev.Fit], weights: dict[str, float],
                   stage: str, item_emb: np.ndarray | None = None, n_emb: int = 16,
-                  seed: int = 0, n_listen_users: int = 4000) -> Context:
+                  seed: int = 0, n_listen_users: int | None = None) -> Context:
     """Score matrices, hybrid base scores and play counts for one stage ('val' or 'test')."""
     histories, targets = data.stage(stage)
     comps = ev.component_matrices(fits, data, stage)
@@ -78,15 +86,110 @@ def build_context(data: ev.Dataset, fits: dict[str, ev.Fit], weights: dict[str, 
         _, _, vt = np.linalg.svd(centred, full_matrices=False)
         emb = (centred @ vt[:n_emb].T).astype(np.float32)
 
+    # Rows are the scored users of this stage. A user-split dataset scores different users in each
+    # stage (data.eval_users); a timeline-split dataset scores everyone (data.users).
+    row_users = getattr(data, "eval_users", {}).get(stage) or data.users
+    if n_listen_users is None:
+        n_listen_users = data.config.get("n_users", 4000)
     listens = ev.load_listens(seed, n_listen_users)
     item_index = {t: i for i, t in enumerate(data.items)}
-    listens = listens[listens["user_id"].isin(set(data.users)) & listens["track_id"].isin(item_index)]
+    listens = listens[listens["user_id"].isin(set(row_users)) & listens["track_id"].isin(item_index)]
     size = listens.groupby(["user_id", "track_id"]).size()
-    by_user: dict[int, dict[int, int]] = {u: {} for u in data.users}
+    by_user: dict[int, dict[int, int]] = {u: {} for u in row_users}
     for (u, t), n in size.items():
         by_user[u][item_index[t]] = int(n)
-    plays = [by_user[u] for u in data.users]
+    plays = [by_user[u] for u in row_users]
     return Context(data, stage, histories, targets, base.astype(np.float32), comps, pop, emb, plays)
+
+
+# --------------------------------------------------------------------------- neural reward net
+
+def _zscore(x: np.ndarray) -> np.ndarray:
+    return (x - x.mean(axis=0)) / (x.std(axis=0) + 1e-8)
+
+
+class RewardNet:
+    """Small MLP  s(phi) = v . tanh(phi W + b), trained with the Bradley-Terry pairwise loss (numpy, Adam).
+
+    Pretrained once on pooled feedback from many users, then frozen. `features(phi)` returns
+    [phi, hidden units, s], z-scored within the user's candidate pool, for the per-user linear head.
+    """
+
+    def __init__(self, d: int, hidden: int = 16, seed: int = 0):
+        rng = np.random.default_rng(seed)
+        self.p = {"W": rng.normal(0, 1 / np.sqrt(d), (d, hidden)), "b": np.zeros(hidden),
+                  "v": rng.normal(0, 1 / np.sqrt(hidden), hidden)}
+        self.d, self.hidden = d, hidden
+
+    def _hidden(self, x: np.ndarray) -> np.ndarray:
+        return np.tanh(x @ self.p["W"] + self.p["b"])
+
+    def score(self, x: np.ndarray) -> np.ndarray:
+        return self._hidden(x) @ self.p["v"]
+
+    def features(self, phi: np.ndarray) -> np.ndarray:
+        h = self._hidden(phi)
+        return np.column_stack([phi, _zscore(h), _zscore(h @ self.p["v"])])
+
+    def fit(self, win: np.ndarray, lose: np.ndarray, epochs: int = 40, lr: float = 3e-3,
+            wd: float = 1e-3, batch: int = 512, seed: int = 0) -> list[float]:
+        """Minimise -log sigmoid(s(win) - s(lose)) + wd * |params|^2. Returns the loss per epoch."""
+        rng = np.random.default_rng(seed)
+        m = {k: np.zeros_like(v) for k, v in self.p.items()}
+        v2 = {k: np.zeros_like(v) for k, v in self.p.items()}
+        t, history = 0, []
+        for _ in range(epochs):
+            order = rng.permutation(len(win))
+            total = 0.0
+            for i in range(0, len(order), batch):
+                idx = order[i:i + batch]
+                xa, xb = win[idx], lose[idx]
+                ha, hb = self._hidden(xa), self._hidden(xb)
+                margin = (ha - hb) @ self.p["v"]
+                total += float(np.logaddexp(0, -margin).sum())
+                g = -1 / (1 + np.exp(margin)) / len(idx)          # d loss / d margin
+                dv = (ha - hb).T @ g
+                da = (g[:, None] * self.p["v"]) * (1 - ha ** 2)
+                db = -(g[:, None] * self.p["v"]) * (1 - hb ** 2)
+                grad = {"v": dv, "W": xa.T @ da + xb.T @ db, "b": (da + db).sum(axis=0)}
+                t += 1
+                for k in self.p:
+                    gk = grad[k] + wd * self.p[k]
+                    m[k] = 0.9 * m[k] + 0.1 * gk
+                    v2[k] = 0.999 * v2[k] + 0.001 * gk ** 2
+                    self.p[k] -= lr * (m[k] / (1 - 0.9 ** t)) / (np.sqrt(v2[k] / (1 - 0.999 ** t)) + 1e-8)
+            history.append(total / len(win))
+        return history
+
+
+def pretrain_reward_net(ctx: Context, users: list[int], seed: int = 0, pool_size: int = 100,
+                        use_emb: bool = False, hidden: int = 16, gamma: float = 3.0,
+                        per_liked: int = 10, **fit_kw) -> RewardNet:
+    """Pretrain a RewardNet on pooled noisy pairwise feedback from `users` (use validation-stage users).
+
+    For each user, every liked pool song is paired with up to `per_liked` unheard pool songs; the
+    winner is drawn from the same noisy Bradley-Terry answer model the simulated user uses.
+    """
+    win, lose = [], []
+    for u in users:
+        rng = np.random.default_rng([seed, 7919, u])
+        p = make_problem(ctx, u, rng, pool_size, use_emb)
+        if p is None:
+            continue
+        liked, other = np.flatnonzero(p.util > 0), np.flatnonzero(p.util == 0)
+        if not len(liked) or not len(other):
+            continue
+        for i in liked:
+            for j in rng.choice(other, min(per_liked, len(other)), replace=False):
+                du = p.util[i] - p.util[j]
+                a_wins = rng.random() < 1 / (1 + np.exp(-gamma * du))
+                win.append(p.phi[i] if a_wins else p.phi[j])
+                lose.append(p.phi[j] if a_wins else p.phi[i])
+    if not win:
+        raise ValueError("no training pairs: the pretraining users have no liked songs in their pools")
+    net = RewardNet(np.asarray(win).shape[1], hidden, seed)
+    net.fit(np.asarray(win), np.asarray(lose), seed=seed, **fit_kw)
+    return net
 
 
 # --------------------------------------------------------------------------- one user
@@ -171,18 +274,21 @@ def _fit(kind: str, X_pairs: list, y_points: list, phi: np.ndarray, C: float) ->
 
 def simulate_user(p: UserProblem, condition: str, beta: float, rng: np.random.Generator,
                   rounds: int = 16, per_round: int = 5, show: int = 30,
-                  gamma: float = 3.0, flip: float = 0.1, C: float = 0.1) -> tuple[np.ndarray, float]:
+                  gamma: float = 3.0, flip: float = 0.1, C: float = 0.1,
+                  net: RewardNet | None = None) -> tuple[np.ndarray, float]:
     """Interactive feedback loop for one simulated user.
 
     Returns (NDCG@10 on the held-out half after each round, index 0 = before any feedback;
     reward-model AUC for liked vs. other songs at the end, nan if nothing was learned).
+    `net` switches the reward head from linear-in-phi to the pretrained neural features.
     """
-    w = np.zeros(p.phi.shape[1])
+    F = p.phi if net is None else net.features(p.phi)
+    w = np.zeros(F.shape[1])
     pairs, points, seen = [], [], set()
     curve = []
 
     def order() -> np.ndarray:
-        return np.argsort(-(p.base + beta * (p.phi @ w)), kind="stable")
+        return np.argsort(-(p.base + beta * (F @ w)), kind="stable")
 
     for r in range(rounds + 1):
         o = order()
@@ -204,19 +310,19 @@ def simulate_user(p: UserProblem, condition: str, beta: float, rng: np.random.Ge
                     a, b = rng.choice(top, 2, replace=False)
                 else:   # active: of 20 random pairs, ask the one the model is least sure about
                     cand = [rng.choice(top, 2, replace=False) for _ in range(20)]
-                    a, b = min(cand, key=lambda ab: abs((p.phi[ab[0]] - p.phi[ab[1]]) @ w))
+                    a, b = min(cand, key=lambda ab: abs((F[ab[0]] - F[ab[1]]) @ w))
                 du = p.util[a] - p.util[b]
                 if du == 0:
                     continue                      # tie: no information
                 a_wins = rng.random() < 1 / (1 + np.exp(-gamma * du))
                 pairs.append((a, b) if a_wins else (b, a))
-        w = _fit("pointwise" if condition == "pointwise" else "pairwise", pairs, points, p.phi, C)
+        w = _fit("pointwise" if condition == "pointwise" else "pairwise", pairs, points, F, C)
 
     liked, other = p.util > 0, p.util == 0
     if not np.any(w) or not liked.any() or not other.any():
         auc = np.nan
     else:
-        reward = p.phi @ w
+        reward = F @ w
         auc = float((reward[liked][:, None] > reward[other][None, :]).mean())
     return np.array(curve), auc
 
@@ -253,3 +359,26 @@ def pool_ceiling(ctx: Context, users: list[int], seed: int = 0, pool_size: int =
         if p is not None:
             vals.append(ceiling(p))
     return float(np.mean(vals))
+
+
+def compare_heads(ctx_val: Context, ctx_test: Context, seed: int, report_users: list[int],
+                  heads=("linear", "neural"), conditions=CONDITIONS, n_tune: int = 100,
+                  n_pretrain: int = 1500, rounds: int = 16, per_round: int = 5,
+                  **net_kw) -> dict[tuple[str, str], dict]:
+    """Linear vs. neural reward head on identical users, with beta tuned per (head, condition).
+
+    Validation-stage users are split three ways with no overlap with the test users: `n_tune` pick
+    beta, up to `n_pretrain` pretrain the RewardNet, and the test users in `report_users` are scored.
+    Returns {(head, condition): {"curves": users x rounds NDCG@10, "auc": Series, "beta": float}}.
+    """
+    perm = list(np.random.default_rng([seed, 31]).permutation(ctx_val.n_users))
+    tune_users, pre_users = perm[:n_tune], perm[n_tune:n_tune + n_pretrain]
+    net = pretrain_reward_net(ctx_val, pre_users, seed=seed, **net_kw) if "neural" in heads else None
+    out = {}
+    for head in heads:
+        h = net if head == "neural" else None
+        for cond in conditions:
+            beta, _ = tune_beta(ctx_val, cond, tune_users, seed=seed, rounds=rounds, per_round=per_round, net=h)
+            c, a = run_condition(ctx_test, cond, beta, report_users, seed, rounds=rounds, per_round=per_round, net=h)
+            out[(head, cond)] = {"curves": c, "auc": a, "beta": beta}
+    return out
