@@ -1,0 +1,1 @@
+{"key": {"n_items": 3000, "n_users": 2001, "seed": 42, "data_seed": 0, "lstm_epochs": 3, "max_len": 50}, "weights": {"CF": 0.25, "CNN": 0.05, "LSTM": 0.7}}

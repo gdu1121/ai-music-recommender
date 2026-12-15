@@ -29,7 +29,10 @@ class PersonalizeTests(unittest.TestCase):
         def fake_fit(histories, n_items):
             return lambda history: np.zeros(n_items, dtype=np.float32)
 
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
         with (
+            patch.object(personalize, "WEIGHTS_PATH", Path(tmp.name) / "weights.json"),
             patch.object(
                 personalize,
                 "load_training_data",

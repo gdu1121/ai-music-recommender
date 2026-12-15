@@ -1,4 +1,5 @@
 from __future__ import annotations
+from pathlib import Path
 import numpy as np
 import tensorflow as tf
 from tensorflow.keras import layers, models
@@ -12,12 +13,15 @@ def lstm_fit(
     batch_size: int = 256,
     seed: int = 0,
     item_embeddings: np.ndarray | None = None,
+    cache_path: str | None = None,
 ):
     """Sequential LSTM model matching eval_lib interface.
     
     Args:
         histories: list of ordered item-id lists (0 .. n_items-1) per training user.
         n_items: total number of candidate songs.
+        cache_path: optional .keras file. If it exists the trained model is loaded from it
+            instead of retraining; otherwise the model is trained and saved there.
         item_embeddings: optional (n_items, 64) matrix (e.g. the CNN's audio vectors) used to
             initialise the song embedding layer, which is still trained. None = random init.
     Returns:
@@ -49,6 +53,10 @@ def lstm_fit(
         weights[1:] = item_embeddings
         embedding_options = {"weights": [weights]}
 
+    if cache_path and Path(cache_path).exists():
+        model = tf.keras.models.load_model(cache_path)
+        return _make_scorer(model, n_items, seq_len)
+
     model = models.Sequential([
         layers.Input(shape=(seq_len,)),
         layers.Embedding(input_dim=n_items + 1, output_dim=64, mask_zero=True, **embedding_options),
@@ -61,7 +69,13 @@ def lstm_fit(
         loss="sparse_categorical_crossentropy",
     )
     model.fit(X_pad, y_arr, epochs=epochs, batch_size=batch_size, verbose=0)
+    if cache_path:
+        Path(cache_path).parent.mkdir(parents=True, exist_ok=True)
+        model.save(cache_path)
+    return _make_scorer(model, n_items, seq_len)
 
+
+def _make_scorer(model, n_items: int, seq_len: int):
     def scorer(history: list[int]) -> np.ndarray:
         valid = [i + 1 for i in history if 0 <= i < n_items]
         if not valid:

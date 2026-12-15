@@ -120,10 +120,12 @@ def load_cf_lstm_models():
             id_to_name.setdefault(str(r.id), f"{r.artist} - {r.song}")
 
     data, data_source = P.load_training_data()
-    trainval_hist, _ = data.stage("test")
+    trainval_hist = data.fit_stage("test")  # train + val users' full histories (stage("test") is the held-out query users)
     names = [id_to_name.get(str(tid), str(tid)) for tid in data.items]
     cf_scorer = cf_fit(trainval_hist, data.n_items, top_k=30)
-    lstm_scorer = lstm_fit(trainval_hist, data.n_items, seq_len=8, epochs=8, seed=0)
+    # Persist the trained LSTM on disk so it survives app restarts (delete the file to retrain).
+    lstm_path = ROOT / "models" / f"app_lstm_{data.n_items}items_{len(trainval_hist)}users_e8_s0.keras"
+    lstm_scorer = lstm_fit(trainval_hist, data.n_items, seq_len=8, epochs=8, seed=0, cache_path=str(lstm_path))
     cnn_emb, cnn_source = _load_cnn_vectors([str(tid) for tid in data.items])
     return data.n_items, names, cf_scorer, lstm_scorer, cnn_emb, cnn_source, data_source
 

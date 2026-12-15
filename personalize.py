@@ -18,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+import json
+
 import numpy as np
 
 import hybrid_model as H
@@ -28,6 +30,7 @@ SEED = 42                      # model seed (LSTM init)
 DATA_SEED = 0                  # shared user-split data; sizes live in eval_lib.SHARED_DATA
 LSTM_EPOCHS, MAX_LEN = 3, 50
 LSTM_PATH = Path(__file__).resolve().parent / "models" / "demo_lstm.keras"  # trained once, reused on restart
+WEIGHTS_PATH = Path(__file__).resolve().parent / "models" / "demo_weights.json"  # tuned blend, reused on restart
 ONION_HISTORY_PATH = ev.ONION / "userid_trackid_timestamp.tsv"
 ONION_LISTENS_CACHE_PATH = (
     ev.CACHE / f"listens_seed{DATA_SEED}_{ev.SHARED_DATA['n_users']}.pkl"
@@ -66,6 +69,24 @@ def load_training_data() -> tuple[ev.Dataset, str]:
     return data, "Music4All listening_history.csv fallback"
 
 
+def _weights_key(data: ev.Dataset) -> dict:
+    return {"n_items": data.n_items, "n_users": len(data.fit_stage("test")),
+            "seed": SEED, "data_seed": DATA_SEED, "lstm_epochs": LSTM_EPOCHS, "max_len": MAX_LEN}
+
+
+def _cached_weights(data: ev.Dataset) -> dict[str, float] | None:
+    try:
+        saved = json.loads(WEIGHTS_PATH.read_text())
+    except (OSError, ValueError):
+        return None
+    return saved["weights"] if saved.get("key") == _weights_key(data) else None
+
+
+def _save_weights(data: ev.Dataset, weights: dict[str, float]) -> None:
+    WEIGHTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    WEIGHTS_PATH.write_text(json.dumps({"key": _weights_key(data), "weights": weights}))
+
+
 def load_model() -> Model:
     data, data_source = load_training_data()
     embeddings = ev.load_cnn(data.items)
@@ -77,12 +98,15 @@ def load_model() -> Model:
             embedding_dim=embeddings.shape[1], item_embeddings=embeddings,
         ),
     }
-    val_histories, val_targets = data.stage("val")
-    val_matrices = ev.component_matrices(val_fits, data, "val")
-    weight_targets, _, _ = H._partition_validation(
-        [sorted(targets) for targets in val_targets], SEED
-    )
-    weights, _ = H._tune_weights(val_matrices, val_histories, weight_targets)
+    weights = _cached_weights(data)
+    if weights is None:
+        val_histories, val_targets = data.stage("val")
+        val_matrices = ev.component_matrices(val_fits, data, "val")
+        weight_targets, _, _ = H._partition_validation(
+            [sorted(targets) for targets in val_targets], SEED
+        )
+        weights, _ = H._tune_weights(val_matrices, val_histories, weight_targets)
+        _save_weights(data, weights)
     histories = data.fit_stage("test")
     final_fits = {
         **val_fits,
