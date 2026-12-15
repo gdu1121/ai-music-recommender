@@ -1,15 +1,9 @@
 """Personalised recommendations for the demo, built on the team's hybrid_model.py.
 
-<<<<<<< HEAD
-Same protocol as HybridSystem.ipynb: Music4All listening history (800 users, 5,000 train-selected
-songs, seed 42), user-KNN collaborative filtering, CNN audio embeddings, and a next-song LSTM
-initialised with the CNN vectors. Component weights are tuned on validation histories; scorers are
-then fit on train + validation histories.
-=======
-Same protocol as HybridSystem.ipynb: Music4All-Onion listening history (the shared user split, eval_lib.SHARED_DATA:
-4,000 users, 3,000 train-user-selected songs, seed 0), CNN audio embeddings, and a next-song LSTM initialised with the CNN vectors, fit on
-train + validation users' histories.
->>>>>>> ac07013c655aff60c5b2f79cc77a109d4af4bb50
+Same protocol as HybridSystem.ipynb: prefer the Music4All-Onion shared user split (4,000 users,
+3,000 train-user-selected songs, seed 0), falling back to Music4All listening history if Onion data
+is unavailable. The models are user-KNN collaborative filtering, CNN audio embeddings, and a
+next-song LSTM initialised with the CNN vectors. Component weights are tuned on validation data.
 
 Two kinds of feedback re-rank the blended scores:
 - "like":     the team's pointwise reward model (hybrid_model.feedback_rerank): liked songs are positives,
@@ -34,6 +28,11 @@ SEED = 42                      # model seed (LSTM init)
 DATA_SEED = 0                  # shared user-split data; sizes live in eval_lib.SHARED_DATA
 LSTM_EPOCHS, MAX_LEN = 3, 50
 LSTM_PATH = Path(__file__).resolve().parent / "models" / "demo_lstm.keras"  # trained once, reused on restart
+ONION_HISTORY_PATH = ev.ONION / "userid_trackid_timestamp.tsv"
+ONION_LISTENS_CACHE_PATH = (
+    ev.CACHE / f"listens_seed{DATA_SEED}_{ev.SHARED_DATA['n_users']}.pkl"
+)
+FALLBACK_N_USERS, FALLBACK_N_ITEMS = 800, 5000
 
 BETA = 0.5          # initial feedback strength; recalibrate after changing the component blend
 BETA_PAIRS = 0.02   # initial A/B strength; recalibrate with rlhf/tune_pairwise_beta.py
@@ -49,44 +48,57 @@ class Model:
     scorers: dict               # component name -> scorer(history) -> (n_items,)
     histories: list[list[int]]  # train + validation histories (popularity feature)
     weights: dict[str, float]   # validation-tuned CF/CNN/LSTM blend weights
+    data_source: str = "Music4All-Onion shared user split"
 
     @property
     def n_items(self) -> int:
         return len(self.names)
 
 
+def _load_training_data() -> tuple[ev.Dataset, str]:
+    if ONION_HISTORY_PATH.is_file() or ONION_LISTENS_CACHE_PATH.is_file():
+        return H.load_user_split_dataset(seed=DATA_SEED), "Music4All-Onion shared user split"
+    data = H.load_dataset(
+        n_users=FALLBACK_N_USERS,
+        n_items=FALLBACK_N_ITEMS,
+        seed=DATA_SEED,
+    )
+    return data, "Music4All listening_history.csv fallback"
+
+
 def load_model() -> Model:
-    data = H.load_user_split_dataset(seed=DATA_SEED)
+    data, data_source = _load_training_data()
     embeddings = ev.load_cnn(data.items)
-<<<<<<< HEAD
-    histories, _ = data.stage("test")
-    fits = {
+    val_fits = {
         "CF": H.cf_fit,
         "CNN": ev.audio_fit(embeddings),
         "LSTM": lambda user_histories, n_items: H.lstm_fit(
             user_histories, n_items, max_len=MAX_LEN, epochs=LSTM_EPOCHS, seed=SEED,
             embedding_dim=embeddings.shape[1], item_embeddings=embeddings,
-=======
-    histories = data.fit_stage("test")   # train + val users' full histories
-    scorers = {
-        "CNN": ev.audio_fit(embeddings)(histories, data.n_items),
-        "LSTM": H.lstm_fit(
-            histories, data.n_items, max_len=MAX_LEN, epochs=LSTM_EPOCHS, seed=SEED,
-            embedding_dim=embeddings.shape[1], item_embeddings=embeddings, model_path=LSTM_PATH,
->>>>>>> ac07013c655aff60c5b2f79cc77a109d4af4bb50
         ),
     }
-    val_histories, _ = data.stage("val")
-    val_matrices = ev.component_matrices(fits, data, "val")
-    weight_targets, _, _ = H._partition_validation(data.val, SEED)
+    val_histories, val_targets = data.stage("val")
+    val_matrices = ev.component_matrices(val_fits, data, "val")
+    weight_targets, _, _ = H._partition_validation(
+        [sorted(targets) for targets in val_targets], SEED
+    )
     weights, _ = H._tune_weights(val_matrices, val_histories, weight_targets)
-    scorers = {name: fit(histories, data.n_items) for name, fit in fits.items()}
+    histories = data.fit_stage("test")
+    final_fits = {
+        **val_fits,
+        "LSTM": lambda user_histories, n_items: H.lstm_fit(
+            user_histories, n_items, max_len=MAX_LEN, epochs=LSTM_EPOCHS, seed=SEED,
+            embedding_dim=embeddings.shape[1], item_embeddings=embeddings, model_path=LSTM_PATH,
+        ),
+    }
+    scorers = {name: fit(histories, data.n_items) for name, fit in final_fits.items()}
     return Model(
         H.load_track_names(data.items),
         list(data.items),
         scorers,
         histories,
         weights,
+        data_source,
     )
 
 

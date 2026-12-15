@@ -783,16 +783,12 @@ def recommend_from_seeds(
     extra_item_index = {
         track_id: data.n_items + index for index, track_id in enumerate(extra_ids)
     }
-<<<<<<< HEAD
-    test_histories, _ = data.stage("test")
+    test_histories = data.fit_stage("test")
     cf_scorer = (
         cf_fit(test_histories, data.n_items)
         if weights.get("CF", 0) > 0
         else None
     )
-=======
-    test_histories = data.fit_stage("test")
->>>>>>> ac07013c655aff60c5b2f79cc77a109d4af4bb50
     scorer = lstm_fit(
         test_histories,
         data.n_items,

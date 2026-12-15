@@ -182,6 +182,7 @@ if tab2.open:
         model = load_model()
         name_to_idx = {n: i for i, n in enumerate(model.names)}
 
+        st.caption(f"Training data: {model.data_source}.")
         st.caption(
             "Pick a few songs you like. The team's hybrid (user-based collaborative filtering, CNN "
             "audio embeddings, and a next-song LSTM) ranks every other song with component weights "

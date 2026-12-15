@@ -87,7 +87,7 @@ Install the requirements and start the app from the project directory:
 
 ```powershell
 python -m pip install -r requirements.txt
-streamlit run app.py
+python -m streamlit run app.py
 ```
 
 - **Find similar songs**: seed-song recommender from `cnn/improved_recommendations.py`.
@@ -95,10 +95,14 @@ streamlit run app.py
   feedback with "A or B?" comparisons or likes. The pairwise or pointwise reward
   model learns from your feedback and reranks the recommendations.
 
-The first load reads the Music4All history and trains the profile models; Streamlit
-caches them for later interactions. The app needs the Music4All data under
-`datasets/music4all`, including `listening_history.csv`, catalog metadata, CNN
-embeddings under `cnn/`, and `audios/` for playback previews.
+The first load reads the listening history and trains the profile models; Streamlit
+caches them for later interactions. It prefers the Music4All-Onion shared user
+split when its timestamp file or sampled-listens cache is available; otherwise
+it falls back to `datasets/music4all/listening_history.csv`. The selected source
+is shown in the app. The fallback samples 800 users and selects up to 5,000
+training-history tracks. It requires the Music4All history and catalog metadata
+under `datasets/music4all`, CNN embeddings under `cnn/`, and `audios/` for
+playback previews.
 
 Run the project tests from this directory:
 

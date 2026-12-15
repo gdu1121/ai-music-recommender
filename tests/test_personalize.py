@@ -30,7 +30,11 @@ class PersonalizeTests(unittest.TestCase):
             return lambda history: np.zeros(n_items, dtype=np.float32)
 
         with (
-            patch.object(personalize.H, "load_dataset", return_value=data),
+            patch.object(
+                personalize,
+                "_load_training_data",
+                return_value=(data, "test dataset"),
+            ),
             patch.object(personalize.ev, "load_cnn", return_value=np.zeros((3, 2))),
             patch.object(personalize.ev, "audio_fit", return_value=fake_fit),
             patch.object(personalize.H, "cf_fit", side_effect=fake_fit) as cf_fit,
@@ -49,7 +53,30 @@ class PersonalizeTests(unittest.TestCase):
         self.assertEqual(model.weights, {"CF": 0.2, "CNN": 0.3, "LSTM": 0.5})
         self.assertEqual(set(components.call_args.args[0]), {"CF", "CNN", "LSTM"})
         tune.assert_called_once()
-        cf_fit.assert_called_once_with(data.stage("test")[0], data.n_items)
+        cf_fit.assert_called_once_with(data.fit_stage("test"), data.n_items)
+
+    def test_loads_music4all_history_when_onion_data_is_missing(self):
+        data = object()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            with (
+                patch.object(
+                    personalize, "ONION_HISTORY_PATH", temp_path / "userid_trackid_timestamp.tsv"
+                ),
+                patch.object(
+                    personalize, "ONION_LISTENS_CACHE_PATH", temp_path / "missing-cache.pkl"
+                ),
+                patch.object(personalize.H, "load_dataset", return_value=data) as load_dataset,
+            ):
+                loaded, source = personalize._load_training_data()
+
+        self.assertIs(loaded, data)
+        self.assertEqual(source, "Music4All listening_history.csv fallback")
+        load_dataset.assert_called_once_with(
+            n_users=personalize.FALLBACK_N_USERS,
+            n_items=personalize.FALLBACK_N_ITEMS,
+            seed=personalize.DATA_SEED,
+        )
 
     def test_pairwise_feedback_learns_from_cf_component_features(self):
         model = personalize.Model(
