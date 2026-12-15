@@ -1,9 +1,15 @@
 """Personalised recommendations for the demo, built on the team's hybrid_model.py.
 
+<<<<<<< HEAD
 Same protocol as HybridSystem.ipynb: Music4All listening history (800 users, 5,000 train-selected
 songs, seed 42), user-KNN collaborative filtering, CNN audio embeddings, and a next-song LSTM
 initialised with the CNN vectors. Component weights are tuned on validation histories; scorers are
 then fit on train + validation histories.
+=======
+Same protocol as HybridSystem.ipynb: Music4All-Onion listening history (the shared user split, eval_lib.SHARED_DATA:
+4,000 users, 3,000 train-user-selected songs, seed 0), CNN audio embeddings, and a next-song LSTM initialised with the CNN vectors, fit on
+train + validation users' histories.
+>>>>>>> ac07013c655aff60c5b2f79cc77a109d4af4bb50
 
 Two kinds of feedback re-rank the blended scores:
 - "like":     the team's pointwise reward model (hybrid_model.feedback_rerank): liked songs are positives,
@@ -16,6 +22,7 @@ Pure logic, no Streamlit.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -23,8 +30,10 @@ import hybrid_model as H
 from evaluation import eval_lib as ev
 from rlhf import rlhf_lib as R
 
-SEED, N_USERS, N_ITEMS, MIN_UNIQUE, MIN_VAL_TARGETS = 42, 800, 5000, 30, 3
+SEED = 42                      # model seed (LSTM init)
+DATA_SEED = 0                  # shared user-split data; sizes live in eval_lib.SHARED_DATA
 LSTM_EPOCHS, MAX_LEN = 3, 50
+LSTM_PATH = Path(__file__).resolve().parent / "models" / "demo_lstm.keras"  # trained once, reused on restart
 
 BETA = 0.5          # initial feedback strength; recalibrate after changing the component blend
 BETA_PAIRS = 0.02   # initial A/B strength; recalibrate with rlhf/tune_pairwise_beta.py
@@ -47,11 +56,9 @@ class Model:
 
 
 def load_model() -> Model:
-    data = H.load_dataset(
-        n_users=N_USERS, n_items=N_ITEMS, min_unique=MIN_UNIQUE,
-        min_val_targets=MIN_VAL_TARGETS, seed=SEED,
-    )
+    data = H.load_user_split_dataset(seed=DATA_SEED)
     embeddings = ev.load_cnn(data.items)
+<<<<<<< HEAD
     histories, _ = data.stage("test")
     fits = {
         "CF": H.cf_fit,
@@ -59,6 +66,14 @@ def load_model() -> Model:
         "LSTM": lambda user_histories, n_items: H.lstm_fit(
             user_histories, n_items, max_len=MAX_LEN, epochs=LSTM_EPOCHS, seed=SEED,
             embedding_dim=embeddings.shape[1], item_embeddings=embeddings,
+=======
+    histories = data.fit_stage("test")   # train + val users' full histories
+    scorers = {
+        "CNN": ev.audio_fit(embeddings)(histories, data.n_items),
+        "LSTM": H.lstm_fit(
+            histories, data.n_items, max_len=MAX_LEN, epochs=LSTM_EPOCHS, seed=SEED,
+            embedding_dim=embeddings.shape[1], item_embeddings=embeddings, model_path=LSTM_PATH,
+>>>>>>> ac07013c655aff60c5b2f79cc77a109d4af4bb50
         ),
     }
     val_histories, _ = data.stage("val")
@@ -132,6 +147,29 @@ def rerank_pairs(profile: Profile, pairs: list[tuple[int, int]], beta: float = B
         if span > 0:
             feedback[pool] = beta * (reward - reward.min()) / span
     return _finish(profile, feedback)
+
+
+def artist_of(name: str) -> str:
+    return name.split(" - ", 1)[0]
+
+
+def diversify(order: np.ndarray, names: list[str], max_per_artist: int) -> np.ndarray:
+    """Re-order so no artist holds more than max_per_artist slots in a row of the ranking.
+
+    Greedy and stable: walk the ranking best first and push a song back (keeping its relative order)
+    once its artist already has max_per_artist songs placed. Deferred songs follow the rest, so
+    nothing is dropped. Only affects what is shown; it does not change the model's scores.
+    """
+    counts: dict[str, int] = {}
+    keep, deferred = [], []
+    for item in order:
+        artist = artist_of(names[int(item)])
+        if counts.get(artist, 0) < max_per_artist:
+            counts[artist] = counts.get(artist, 0) + 1
+            keep.append(item)
+        else:
+            deferred.append(item)
+    return np.asarray(keep + deferred, dtype=order.dtype)
 
 
 def pick_pair(order: np.ndarray, asked: set, rng: np.random.Generator) -> tuple[int, int] | None:

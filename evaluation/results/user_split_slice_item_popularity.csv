@@ -1,0 +1,22 @@
+model,bucket,R@10,NDCG@10,rec_share
+Popularity,head,0.0267,0.0293,1.0
+Popularity,torso,0.0,0.0,0.0
+Popularity,tail,0.0,0.0,0.0
+EASE,head,0.0859,0.0897,0.7873
+EASE,torso,0.0367,0.027,0.1487
+EASE,tail,0.0286,0.0176,0.0641
+CF only,head,0.0659,0.0703,0.7217
+CF only,torso,0.0351,0.0279,0.1856
+CF only,tail,0.0272,0.018,0.0928
+CNN only,head,0.0058,0.0056,0.3436
+CNN only,torso,0.0081,0.0058,0.3183
+CNN only,tail,0.0073,0.005,0.3381
+LSTM only,head,0.0753,0.0878,0.5864
+LSTM only,torso,0.0527,0.0498,0.2524
+LSTM only,tail,0.0477,0.0469,0.1612
+CF + LSTM,head,0.0753,0.0878,0.5864
+CF + LSTM,torso,0.0527,0.0498,0.2524
+CF + LSTM,tail,0.0477,0.0469,0.1612
+CF + CNN + LSTM,head,0.0765,0.0883,0.6111
+CF + CNN + LSTM,torso,0.0492,0.0466,0.2409
+CF + CNN + LSTM,tail,0.0436,0.0437,0.148
