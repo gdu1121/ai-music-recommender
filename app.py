@@ -15,6 +15,12 @@ sys.path.insert(0, str(ROOT / "cnn"))
 import improved_recommendations as ir  # noqa: E402
 import personalize as P  # noqa: E402
 
+sys.path.insert(0, str(ROOT))
+from collaborative_filtering.cf_model import cf_fit  # noqa: E402
+from evaluation import eval_lib as ev  # noqa: E402
+from sequential.lstm_model import lstm_fit  # noqa: E402
+
+
 AUDIO_DIR = ROOT / "datasets" / "music4all" / "audios"
 EXAMPLE_IDS = {
     "Dance-pop example": "cdU4raLxkAChxEE4",
@@ -50,12 +56,90 @@ def recommend(song_id: str, top_n: int):
 
 @st.cache_resource(show_spinner="Loading the model...")
 def load_model() -> P.Model:
-    return P.load_model()
+    m = P.load_model()
+    id_to_name = {}
+    for csv_file in list(ROOT.rglob("id_information.csv")) + list(ROOT.rglob("processed_music_data.csv")):
+        sep = "\t" if csv_file.name == "id_information.csv" else ","
+        meta = pd.read_csv(csv_file, sep=sep, usecols=["id", "artist", "song"]).dropna(subset=["id", "song"])
+        for r in meta.itertuples(index=False):
+            id_to_name.setdefault(str(r.id), f"{r.artist} - {r.song}")
+    m.names = [id_to_name.get(str(tid), str(name)) for tid, name in zip(m.ids, m.names)]
+    return m
+
 
 
 @st.cache_data(show_spinner=False, max_entries=64)
 def profile_for(_model: P.Model, picks: tuple[int, ...]) -> P.Profile:
     return P.build_profile(_model, list(picks))
+
+def _load_cnn_vectors(item_ids: list[str]) -> tuple[np.ndarray | None, str]:
+    """Return L2-normalized CNN embeddings aligned to item_ids, plus status note."""
+    try:
+        emb = ev.load_cnn(item_ids)
+        norms = np.linalg.norm(emb, axis=1, keepdims=True) + 1e-8
+        return (emb / norms).astype(np.float32), "cnn/full_catalog_embeddings.npy"
+    except Exception:
+        pass
+
+    cnn_dir = ROOT / "cnn"
+    emb_path = cnn_dir / "cnn_embeddings.npy"
+    if emb_path.exists():
+        raw = np.load(emb_path).astype(np.float32)
+        for id_name in ("cnn_embedding_ids.npy", "song_ids.npy", "ids.npy"):
+            id_path = cnn_dir / id_name
+            if id_path.exists():
+                ids = [str(x) for x in np.load(id_path, allow_pickle=True).tolist()]
+                pos = {tid: i for i, tid in enumerate(ids)}
+                out = np.zeros((len(item_ids), raw.shape[1]), dtype=np.float32)
+                matched = 0
+                for row_i, tid in enumerate(item_ids):
+                    if str(tid) in pos:
+                        out[row_i] = raw[pos[str(tid)]]
+                        matched += 1
+                if matched > 0:
+                    norms = np.linalg.norm(out, axis=1, keepdims=True) + 1e-8
+                    return out / norms, f"cnn/cnn_embeddings.npy ({matched} matched)"
+    return None, "missing"
+
+
+def _score_cnn(history: list[int], cnn_emb: np.ndarray | None, n_items: int) -> np.ndarray:
+    if cnn_emb is None or not history:
+        return np.zeros(n_items, dtype=np.float32)
+    user_vec = cnn_emb[history].mean(axis=0)
+    user_vec = user_vec / (np.linalg.norm(user_vec) + 1e-8)
+    return (cnn_emb @ user_vec).astype(np.float32)
+
+
+@st.cache_resource(show_spinner="Fitting CF, LSTM & CNN on the 4,000-user 70/10/20 split...")
+def load_cf_lstm_models():
+    id_to_name = {}
+    for csv_file in list(ROOT.rglob("id_information.csv")) + list(ROOT.rglob("processed_music_data.csv")):
+        sep = "\t" if csv_file.name == "id_information.csv" else ","
+        meta = pd.read_csv(csv_file, sep=sep, usecols=["id", "artist", "song"]).dropna(subset=["id", "song"])
+        for r in meta.itertuples(index=False):
+            id_to_name.setdefault(str(r.id), f"{r.artist} - {r.song}")
+
+    data = ev.build_dataset(
+        seed=0,
+        n_users=4000,
+        min_unique=10,
+        frac=(0.7, 0.1),
+        item_filter=list(id_to_name),
+        name="split_seed0_4000u_named",
+    )
+    trainval_hist, _ = data.stage("test")
+    names = [id_to_name[str(tid)] for tid in data.items]
+    cf_scorer = cf_fit(trainval_hist, data.n_items, top_k=30)
+    lstm_scorer = lstm_fit(trainval_hist, data.n_items, seq_len=8, epochs=8, seed=0)
+    cnn_emb, cnn_source = _load_cnn_vectors([str(tid) for tid in data.items])
+    return data.n_items, names, cf_scorer, lstm_scorer, cnn_emb, cnn_source
+
+
+def _minmax(x: np.ndarray) -> np.ndarray:
+    lo, hi = float(np.min(x)), float(np.max(x))
+    return (x - lo) / (hi - lo + 1e-8)
+
+
 
 
 # --------------------------------------------------------------------------- feedback state
@@ -104,16 +188,27 @@ st.session_state.setdefault("seed_id", next(iter(EXAMPLE_IDS.values())))
 
 # --------------------------------------------------------------------------- page
 
-songs = load_songs()
-labels = songs.apply(lambda r: f"{r['artist']} – {r['song']}", axis=1)
-label_to_id = dict(zip(labels, songs["id"]))
-id_to_label = dict(zip(songs["id"], labels))
-
 st.title("AI music recommender")
-tab1, tab2 = st.tabs(["Find similar songs", "Your taste profile"], on_change="rerun", key="section")
+tab1, tab2, tab3 = st.tabs(
+    ["Find similar songs", "Your taste profile", "CF, LSTM, CNN & Hybrid"],
+    on_change="rerun",
+    key="section",
+)
+
 
 if tab1.open:
     with tab1:
+        try:
+            songs = load_songs()
+        except FileNotFoundError as e:
+            st.info(
+                f"Local Music4All catalog not found ({e.filename}). "
+                "Switch to the **CF, LSTM & Hybrid** tab to test with Music4All-Onion."
+            )
+            st.stop()
+        labels = songs.apply(lambda r: f"{r['artist']} – {r['song']}", axis=1)
+        label_to_id = dict(zip(labels, songs["id"]))
+        id_to_label = dict(zip(songs["id"], labels))
         st.caption(
             "Pick a seed song. Candidates are filtered to dance/electronic styles, the seed's "
             "artist is excluded, and songs are ranked by 65% audio-feature closeness + 35% tag overlap."
@@ -180,7 +275,11 @@ if tab1.open:
 if tab2.open:
     with tab2:
         model = load_model()
-        name_to_idx = {n: i for i, n in enumerate(model.names)}
+        named_first = sorted(
+            range(len(model.names)),
+            key=lambda i: (model.names[i] == str(model.ids[i]), model.names[i].lower()),
+        )
+        name_to_idx = {model.names[i]: i for i in named_first}
 
         st.caption(f"Training data: {model.data_source}.")
         st.caption(
@@ -241,10 +340,20 @@ if tab2.open:
         else:
             order, feedback = P.rerank_likes(profile, liked, beta)
             n_answers = len(liked)
+        has_name = {i for i, (tid, nm) in enumerate(zip(model.ids, model.names)) if nm != str(tid)}
+        if has_name:
+            order = np.array([i for i in order if int(i) in has_name], dtype=order.dtype)
+            base_order = np.array([i for i in profile.order if int(i) in has_name], dtype=profile.order.dtype)
+        else:
+            base_order = profile.order
         order = P.diversify(order, model.names, max_per_artist)
-        initial_order = P.diversify(profile.order, model.names, max_per_artist)
+        initial_order = P.diversify(base_order, model.names, max_per_artist)
+
+        order = P.diversify(order, model.names, max_per_artist)
+        initial_order = P.diversify(base_order, model.names, max_per_artist)
         initial_rank = np.empty(model.n_items, dtype=int)
-        initial_rank[initial_order] = np.arange(model.n_items)
+        initial_rank[initial_order] = np.arange(len(initial_order))
+
 
         now = st.session_state.get("now_playing")
         if now:
@@ -326,3 +435,95 @@ if tab2.open:
             "below the LSTM alone in HybridSystem.ipynb (NDCG@10 0.0845 vs 0.0974); A-or-B at its tuned strength "
             "was not significantly better on test users (see rlhf/pairwise_beta_tuning.csv)."
         )
+
+if tab3.open:
+    with tab3:
+        try:
+            n_items, names, cf_scorer, lstm_scorer, cnn_emb, cnn_source = load_cf_lstm_models()
+        except Exception as e:
+            st.warning(f"Could not load CF/LSTM/CNN models locally: {e}")
+            st.stop()
+
+        name_to_item = {n: i for i, n in enumerate(names)}
+        st.caption(
+            "Pick songs in listening order. Score unheard candidates with Collaborative Filtering, "
+            "the Keras LSTM, the audio CNN, or their 3-way normalized hybrid blend on the shared "
+            "4,000-user 70/10/20 split."
+        )
+        if cnn_emb is None:
+            st.info(
+                "Local CNN embedding file not found (`cnn/full_catalog_embeddings.npy`). "
+                "CNN scores default to 0 on this machine until generated."
+            )
+
+        engine = st.segmented_control(
+            "Model",
+            ["Collaborative Filtering", "LSTM", "CNN", "Hybrid (CF + LSTM + CNN)"],
+            default="Hybrid (CF + LSTM + CNN)",
+            key="cf_lstm_engine",
+        )
+
+        if (engine or "Hybrid (CF + LSTM + CNN)") == "Hybrid (CF + LSTM + CNN)":
+            w1, w2, w3 = st.columns(3)
+            raw_cf = w1.slider("CF weight", 0.0, 1.0, 0.34, 0.01)
+            raw_lstm = w2.slider("LSTM weight", 0.0, 1.0, 0.33, 0.01)
+            raw_cnn = w3.slider("CNN weight", 0.0, 1.0, 0.33, 0.01)
+            total_w = raw_cf + raw_lstm + raw_cnn
+            if total_w == 0:
+                w_cf, w_lstm, w_cnn = 1 / 3, 1 / 3, 1 / 3
+            else:
+                w_cf, w_lstm, w_cnn = raw_cf / total_w, raw_lstm / total_w, raw_cnn / total_w
+        elif engine == "Collaborative Filtering":
+            w_cf, w_lstm, w_cnn = 1.0, 0.0, 0.0
+        elif engine == "LSTM":
+            w_cf, w_lstm, w_cnn = 0.0, 1.0, 0.0
+        else:
+            w_cf, w_lstm, w_cnn = 0.0, 0.0, 1.0
+
+        default_picks = [n for n in EXAMPLE_SONGS if n in name_to_item]
+        selected = st.multiselect(
+            "Songs you like (oldest to newest)",
+            options=sorted(name_to_item),
+            default=default_picks,
+            max_selections=10,
+            key="cf_lstm_picks",
+            placeholder="Search for songs...",
+        )
+
+        if len(selected) < 2:
+            st.info("Pick at least two songs to score.", icon=":material/queue_music:")
+            st.stop()
+
+        history = [name_to_item[n] for n in selected]
+        cf_scores = _minmax(cf_scorer(history))
+        lstm_scores = _minmax(lstm_scorer(history))
+        cnn_scores = _minmax(_score_cnn(history, cnn_emb, n_items))
+
+        final_scores = w_cf * cf_scores + w_lstm * lstm_scores + w_cnn * cnn_scores
+        final_scores[history] = -np.inf
+
+        top_idx = np.argsort(final_scores)[::-1][:SHOW_TOP]
+        out = pd.DataFrame(
+            {
+                "rank": range(1, len(top_idx) + 1),
+                "song": [names[i] for i in top_idx],
+                "score": [round(float(final_scores[i]), 4) for i in top_idx],
+                "cf_score": [round(float(cf_scores[i]), 4) for i in top_idx],
+                "lstm_score": [round(float(lstm_scores[i]), 4) for i in top_idx],
+                "cnn_score": [round(float(cnn_scores[i]), 4) for i in top_idx],
+            }
+        )
+        st.dataframe(out, hide_index=True, width="stretch")
+
+        st.markdown("**Why these songs?** Weighted score contribution per result")
+        contrib = pd.DataFrame(
+            {
+                f"CF ({w_cf:.0%})": w_cf * cf_scores[top_idx],
+                f"LSTM ({w_lstm:.0%})": w_lstm * lstm_scores[top_idx],
+                f"CNN ({w_cnn:.0%})": w_cnn * cnn_scores[top_idx],
+            }
+        )
+        contrib.index = [f"{r}. {names[i]}" for r, i in enumerate(top_idx, start=1)]
+        st.bar_chart(contrib, horizontal=True)
+
+
