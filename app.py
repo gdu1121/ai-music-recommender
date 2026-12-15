@@ -127,7 +127,8 @@ def load_cf_lstm_models():
     lstm_path = ROOT / "models" / f"app_lstm_{data.n_items}items_{len(trainval_hist)}users_e8_s0.keras"
     lstm_scorer = lstm_fit(trainval_hist, data.n_items, seq_len=8, epochs=8, seed=0, cache_path=str(lstm_path))
     cnn_emb, cnn_source = _load_cnn_vectors([str(tid) for tid in data.items])
-    return data.n_items, names, cf_scorer, lstm_scorer, cnn_emb, cnn_source, data_source
+    ids = [str(tid) for tid in data.items]
+    return data.n_items, names, cf_scorer, lstm_scorer, cnn_emb, cnn_source, data_source, ids
 
 
 def _minmax(x: np.ndarray) -> np.ndarray:
@@ -166,6 +167,10 @@ def skip_pair(a: int, b: int):
 
 def play(item_id: str, name: str):
     st.session_state.now_playing = (item_id, name)
+
+
+def play_cf(item_id: str, name: str):
+    st.session_state.cf_now_playing = (item_id, name)
 
 
 def toggle_like(item: int):
@@ -434,7 +439,7 @@ if tab2.open:
 if tab3.open:
     with tab3:
         try:
-            n_items, names, cf_scorer, lstm_scorer, cnn_emb, cnn_source, data_source = load_cf_lstm_models()
+            n_items, names, cf_scorer, lstm_scorer, cnn_emb, cnn_source, data_source, item_ids = load_cf_lstm_models()
         except Exception as e:
             st.warning(f"Could not load CF/LSTM/CNN models locally: {e}")
             st.stop()
@@ -508,7 +513,32 @@ if tab3.open:
                 "cnn_score": [round(float(cnn_scores[i]), 4) for i in top_idx],
             }
         )
-        st.dataframe(out, hide_index=True, width="stretch")
+
+        now = st.session_state.get("cf_now_playing")
+        if now:
+            audio_path = AUDIO_DIR / f"{now[0]}.mp3"
+            if audio_path.exists():
+                st.caption(f"Now playing: {now[1]}")
+                st.audio(str(audio_path), autoplay=True, alt=f"Preview of {now[1]}")
+            else:
+                st.warning(f"Audio file for {now[1]} not found locally.")
+
+        widths = [0.6, 0.8, 5, 1, 1, 1, 1]
+        head = st.columns(widths, vertical_alignment="center")
+        for col, label in zip(head, ["#", "", "Song", "Score", "CF", "LSTM", "CNN"]):
+            col.caption(label)
+        for r in out.itertuples(index=False):
+            item = int(top_idx[r.rank - 1])
+            row = st.columns(widths, vertical_alignment="center")
+            row[0].write(f"**{r.rank}**")
+            with row[1]:
+                st.button("", icon=":material/play_arrow:", key=f"cf_play_{item}", on_click=play_cf,
+                          args=(item_ids[item], names[item]), help="Play preview")
+            row[2].write(r.song)
+            row[3].write(f"{r.score:.3f}")
+            row[4].caption(f"{r.cf_score:.3f}")
+            row[5].caption(f"{r.lstm_score:.3f}")
+            row[6].caption(f"{r.cnn_score:.3f}")
 
         st.markdown("**Why these songs?** Weighted score contribution per result")
         contrib = pd.DataFrame(
