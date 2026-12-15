@@ -32,7 +32,7 @@ class PersonalizeTests(unittest.TestCase):
         with (
             patch.object(
                 personalize,
-                "_load_training_data",
+                "load_training_data",
                 return_value=(data, "test dataset"),
             ),
             patch.object(personalize.ev, "load_cnn", return_value=np.zeros((3, 2))),
@@ -68,7 +68,7 @@ class PersonalizeTests(unittest.TestCase):
                 ),
                 patch.object(personalize.H, "load_dataset", return_value=data) as load_dataset,
             ):
-                loaded, source = personalize._load_training_data()
+                loaded, source = personalize.load_training_data()
 
         self.assertIs(loaded, data)
         self.assertEqual(source, "Music4All listening_history.csv fallback")

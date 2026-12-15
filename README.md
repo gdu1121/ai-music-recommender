@@ -96,13 +96,14 @@ python -m streamlit run app.py
   model learns from your feedback and reranks the recommendations.
 
 The first load reads the listening history and trains the profile models; Streamlit
-caches them for later interactions. It prefers the Music4All-Onion shared user
-split when its timestamp file or sampled-listens cache is available; otherwise
-it falls back to `datasets/music4all/listening_history.csv`. The selected source
-is shown in the app. The fallback samples 800 users and selects up to 5,000
-training-history tracks. It requires the Music4All history and catalog metadata
-under `datasets/music4all`, CNN embeddings under `cnn/`, and `audios/` for
-playback previews.
+caches them for later interactions. The taste profile and CF/LSTM/CNN tab prefer
+the Music4All-Onion shared user split when its timestamp file or sampled-listens
+cache is available; otherwise they fall back to
+`datasets/music4all/listening_history.csv`. The selected source is shown in the
+app. The fallback samples 800 users and selects up to 5,000 training-history
+tracks. It requires the Music4All history and catalog metadata under
+`datasets/music4all`, CNN embeddings under `cnn/`, and `audios/` for playback
+previews.
 
 Run the project tests from this directory:
 

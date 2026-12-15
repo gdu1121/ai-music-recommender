@@ -110,7 +110,7 @@ def _score_cnn(history: list[int], cnn_emb: np.ndarray | None, n_items: int) -> 
     return (cnn_emb @ user_vec).astype(np.float32)
 
 
-@st.cache_resource(show_spinner="Fitting CF, LSTM & CNN on the 4,000-user 70/10/20 split...")
+@st.cache_resource(show_spinner="Fitting CF, LSTM & CNN...")
 def load_cf_lstm_models():
     id_to_name = {}
     for csv_file in list(ROOT.rglob("id_information.csv")) + list(ROOT.rglob("processed_music_data.csv")):
@@ -119,20 +119,13 @@ def load_cf_lstm_models():
         for r in meta.itertuples(index=False):
             id_to_name.setdefault(str(r.id), f"{r.artist} - {r.song}")
 
-    data = ev.build_dataset(
-        seed=0,
-        n_users=4000,
-        min_unique=10,
-        frac=(0.7, 0.1),
-        item_filter=list(id_to_name),
-        name="split_seed0_4000u_named",
-    )
+    data, data_source = P.load_training_data()
     trainval_hist, _ = data.stage("test")
-    names = [id_to_name[str(tid)] for tid in data.items]
+    names = [id_to_name.get(str(tid), str(tid)) for tid in data.items]
     cf_scorer = cf_fit(trainval_hist, data.n_items, top_k=30)
     lstm_scorer = lstm_fit(trainval_hist, data.n_items, seq_len=8, epochs=8, seed=0)
     cnn_emb, cnn_source = _load_cnn_vectors([str(tid) for tid in data.items])
-    return data.n_items, names, cf_scorer, lstm_scorer, cnn_emb, cnn_source
+    return data.n_items, names, cf_scorer, lstm_scorer, cnn_emb, cnn_source, data_source
 
 
 def _minmax(x: np.ndarray) -> np.ndarray:
@@ -439,16 +432,16 @@ if tab2.open:
 if tab3.open:
     with tab3:
         try:
-            n_items, names, cf_scorer, lstm_scorer, cnn_emb, cnn_source = load_cf_lstm_models()
+            n_items, names, cf_scorer, lstm_scorer, cnn_emb, cnn_source, data_source = load_cf_lstm_models()
         except Exception as e:
             st.warning(f"Could not load CF/LSTM/CNN models locally: {e}")
             st.stop()
 
         name_to_item = {n: i for i, n in enumerate(names)}
+        st.caption(f"Training data: {data_source}")
         st.caption(
             "Pick songs in listening order. Score unheard candidates with Collaborative Filtering, "
-            "the Keras LSTM, the audio CNN, or their 3-way normalized hybrid blend on the shared "
-            "4,000-user 70/10/20 split."
+            "the Keras LSTM, the audio CNN, or their 3-way normalized hybrid blend."
         )
         if cnn_emb is None:
             st.info(

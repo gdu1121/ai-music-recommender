@@ -55,7 +55,7 @@ class Model:
         return len(self.names)
 
 
-def _load_training_data() -> tuple[ev.Dataset, str]:
+def load_training_data() -> tuple[ev.Dataset, str]:
     if ONION_HISTORY_PATH.is_file() or ONION_LISTENS_CACHE_PATH.is_file():
         return H.load_user_split_dataset(seed=DATA_SEED), "Music4All-Onion shared user split"
     data = H.load_dataset(
@@ -67,7 +67,7 @@ def _load_training_data() -> tuple[ev.Dataset, str]:
 
 
 def load_model() -> Model:
-    data, data_source = _load_training_data()
+    data, data_source = load_training_data()
     embeddings = ev.load_cnn(data.items)
     val_fits = {
         "CF": H.cf_fit,
