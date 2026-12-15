@@ -183,10 +183,10 @@ if tab2.open:
         name_to_idx = {n: i for i, n in enumerate(model.names)}
 
         st.caption(
-            "Pick a few songs you like. The team's hybrid (CNN audio embeddings + a next-song LSTM, "
-            "weights tuned on validation users) ranks every other song. Then give feedback, either by "
-            "choosing between pairs of songs or by liking songs in the list, and a reward model re-ranks "
-            "the results around your answers."
+            "Pick a few songs you like. The team's hybrid (user-based collaborative filtering, CNN "
+            "audio embeddings, and a next-song LSTM) ranks every other song with component weights "
+            "tuned on validation users. Then choose between pairs or like songs; a reward model learns "
+            "from your answers and re-ranks the results."
         )
 
         c1, c2 = st.columns([4, 1], vertical_alignment="bottom")
@@ -220,9 +220,8 @@ if tab2.open:
                 "Feedback strength",
                 0.0, 2.0, BETAS[condition], 0.01,
                 key=f"beta_{condition}",
-                help=f"Default {BETAS[condition]}. "
-                + " Tuned on validation users. Raise it to let your answers reshuffle the list more, "
-                "but values above about 0.2 hurt ranking quality in offline tests.",
+                help=f"Default {BETAS[condition]}. Higher values let your answers reshuffle the list "
+                "more; lower values keep the base hybrid ranking dominant.",
             )
 
         liked = [i for i in st.session_state.fb_liked if i not in picks]
@@ -299,7 +298,8 @@ if tab2.open:
         st.markdown("**Why these songs?** Score contribution per result")
         contrib = pd.DataFrame(
             {
-                **{f"{n} ({w:.0%})": w * profile.comps[n][top] for n, w in P.WEIGHTS.items() if w > 0},
+                **{f"{n} ({w:.0%})": w * profile.comps[n][top]
+                   for n, w in model.weights.items() if w > 0},
                 "Your feedback": feedback[top],
             }
         )
@@ -307,7 +307,7 @@ if tab2.open:
         st.bar_chart(
             contrib,
             horizontal=True,
-            alt="Stacked bars showing how the LSTM score and your feedback each contribute to the score "
+            alt="Stacked bars showing how each model component and your feedback contribute to the score "
             "of the top recommendations",
         )
         st.caption(

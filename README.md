@@ -32,12 +32,15 @@ group-separated validation split, and reports held-out genre accuracy.
 Recommendations are limited to English-language pop released within ten years
 of "Beauty and a Beat" (2012), then ranked by CNN embedding similarity.
 
-## CNN + LSTM + RLHF hybrid
+## CF + CNN + LSTM + RLHF hybrid
 
 Open [HybridSystem.ipynb](HybridSystem.ipynb) from the project directory to run
-the hybrid temporal evaluation. It combines precomputed CNN audio embeddings,
-a next-item LSTM initialized from the CNN vectors, and the pointwise feedback
-reward model in `rlhf/rlhf_lib.py`. The notebook's default history path is
+the hybrid temporal evaluation. The model combines user-based KNN collaborative
+filtering, precomputed CNN audio embeddings, and a next-item LSTM initialized
+from the CNN vectors. Component weights are tuned on validation histories. Its
+offline evaluation uses the pointwise reward model in `rlhf/rlhf_lib.py`; the
+interactive taste-profile page also learns from "A or B?" answers with a
+pairwise reward model. The notebook's default history path is
 `datasets/music4all/listening_history.csv`; change `HISTORY_PATH` if your
 Music4All copy is elsewhere. The CNN embedding files must be present in `cnn/`.
 
@@ -45,9 +48,11 @@ The evaluator chooses its candidate catalog from training events only, uses
 chronological 70/10/20 user-history splits, and divides validation events into
 separate subsets for blend tuning, simulated reward feedback, and RLHF-strength
 tuning. It fits on train + validation before evaluating the test split once.
-The RLHF component models offline pointwise feedback; it is not policy-gradient
-RL or live-user feedback. Since the history contains no explicit dislikes, the
-reward model treats unobserved candidates as implicit negatives.
+The offline evaluation's RLHF component models pointwise feedback; it is not
+policy-gradient RL. Since the history contains no explicit dislikes, the
+offline pointwise reward model treats unobserved candidates as implicit
+negatives. In the interactive page, pairwise RLHF fits a reward model from the
+user's selected winner/loser pairs.
 
 The notebook also runs seed-song recommendations for five example tracks,
 filtering by English language, matching primary genre, and a release year within
@@ -67,34 +72,38 @@ python music_watcher.py
 ```
 
 The watcher polls every five seconds, tracks the latest five distinct consecutive
-songs, and prints hybrid suggestions when playback changes. Its initial CNN/LSTM
-blend is 50/50. Use `--history-path` if your Music4All files are not at the
+songs in playback order, and prints hybrid suggestions when playback changes.
+Collaborative filtering, CNN, and LSTM scores each contribute one third by
+default. CNN scores give the first track 60% of sequence weight; later tracks
+share the remaining 40% with increasing recency weights. LSTM scores blend the
+first-track score with one from the full ordered history to capture how
+listening evolves. Use `--history-path` if your Music4All files are not at the
 default sibling location; `--poll-seconds`, `--recommendations`, and `--epochs`
 can adjust polling, output size, and model training. Stop it with Ctrl+C.
 
-## Presentation demo
+## Streamlit app
 
-Start the local dashboard from the project directory:
+Install the requirements and start the app from the project directory:
 
 ```powershell
-python presentation_demo.py --epochs 1 --open-browser
+python -m pip install -r requirements.txt
+streamlit run app.py
 ```
 
-Choose **Start presentation demo**, then advance the five catalog tracks with
-**Next demo track** to demonstrate the changing genre sequence and ranked
-recommendations. The demo scores the complete five-track sequence after it has
-been built. On first startup, it initializes TensorFlow before opening the
-dashboard. **Connect live player** switches to Windows media-session playback;
-the browser polls the dashboard while the model scores in the background. Open
-`http://127.0.0.1:8765` if the browser does not open automatically. Stop the
-local server with Ctrl+C in its terminal.
+- **Find similar songs**: seed-song recommender from `cnn/improved_recommendations.py`.
+- **Your taste profile**: pick songs to build a CF + CNN + LSTM profile, then give
+  feedback with "A or B?" comparisons or likes. The pairwise or pointwise reward
+  model learns from your feedback and reranks the recommendations.
 
-Run the focused leakage and sequence tests from this directory:
+The first load reads the Music4All history and trains the profile models; Streamlit
+caches them for later interactions. The app needs the Music4All data under
+`datasets/music4all`, including `listening_history.csv`, catalog metadata, CNN
+embeddings under `cnn/`, and `audios/` for playback previews.
+
+Run the project tests from this directory:
 
 ```powershell
-python -m unittest discover -s tests -p test_hybrid_model.py
-python -m unittest discover -s tests -p test_music_watcher.py
-python -m unittest discover -s tests -p test_presentation_demo.py
+python -m unittest discover -s tests -p "test_*.py"
 ```
 
 ## Datasets
@@ -126,18 +135,3 @@ It also downloads the dataset's own `README.md`, which describes every feature f
 | `rlhf/` | RLHF / feedback-based reranking |
 | `sequential/` | LSTM sequence modeling |
 | `docs/` | Proposal, feedback, architecture diagram |
-
-## Demo app
-
-```bash
-streamlit run app.py
-```
-
-- **Find similar songs**: seed-song recommender from `cnn/improved_recommendations.py`.
-- **Your taste profile**: pick songs you like, get recommendations from the team's hybrid
-  (`hybrid_model.py`: CNN embeddings + CNN-initialised LSTM, as in `HybridSystem.ipynb`), then give feedback
-  (A-or-B pairs via `rlhf/rlhf_lib.py`'s Bradley-Terry model, or likes via the team's pointwise reward model). The glue lives in `personalize.py`.
-  The first load trains the LSTM (about 20 seconds).
-
-Needs the Music4All dataset in `datasets/music4all` (see Datasets above): `id_metadata.csv`, `id_tags.csv`,
-`id_information.csv`, `listening_history.csv`, and `audios/` for the play buttons. 

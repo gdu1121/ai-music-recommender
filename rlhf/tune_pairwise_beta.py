@@ -3,7 +3,7 @@
 Run from the repo root:  python rlhf/tune_pairwise_beta.py
 
 Protocol (mirrors HybridSystem.ipynb / rlhf_lib.simulate_user):
-- Same data, CNN + LSTM components and LSTM-only blend as the demo (personalize.py).
+- Same data and validation-tuned CF/CNN/LSTM blend as the demo (personalize.py).
 - Each user's later listens are split at random into two halves. Half A is what the user "likes" and answers
   the A-or-B questions; half B is held out and NDCG@10 is measured on it only.
 - 8 rounds x 5 questions. Each question is a random unseen pair from the current top 30; the winner is the
@@ -29,22 +29,28 @@ ROUNDS, PER_ROUND, GAMMA = 8, 5, 3.0
 SEED = P.SEED
 
 
-def stage_profiles(data, embeddings, stage):
+def stage_profiles(data, embeddings, stage, weights=None):
     fits = {
+        "CF": H.cf_fit,
         "CNN": ev.audio_fit(embeddings),
         "LSTM": lambda h, n: H.lstm_fit(h, n, max_len=P.MAX_LEN, epochs=P.LSTM_EPOCHS, seed=SEED,
                                         embedding_dim=embeddings.shape[1], item_embeddings=embeddings),
     }
     histories, targets = data.stage(stage)
     mats = ev.component_matrices(fits, data, stage)
+    if weights is None:
+        if stage != "val":
+            raise ValueError("weights must be tuned on validation before building test profiles")
+        weight_targets, _, _ = H._partition_validation(data.val, SEED)
+        weights, _ = H._tune_weights(mats, histories, weight_targets)
     feats = H._feature_tensor(mats, histories, data.n_items)
     profiles = []
     for u, history in enumerate(histories):
-        base = sum(w * mats[n][u] for n, w in P.WEIGHTS.items() if w > 0).astype(np.float32)
+        base = sum(w * mats[n][u] for n, w in weights.items() if w > 0).astype(np.float32)
         base[history] = -np.inf
         profiles.append(P.Profile(list(history), base, {n: m[u] for n, m in mats.items()}, feats[u],
                                   np.argsort(-base, kind="stable")))
-    return histories, targets, profiles
+    return histories, targets, profiles, weights
 
 
 def split_targets(targets, seed):
@@ -89,10 +95,11 @@ def evaluate(profiles, histories, liked, heldout, beta):
     return ev.ranking_metrics(np.array(recs), [heldout[u] for u in keep], (10,))["NDCG@10"]
 
 
-def run(data, embeddings, stage, betas):
-    histories, targets, profiles = stage_profiles(data, embeddings, stage)
+def run(data, embeddings, stage, betas, weights=None):
+    histories, targets, profiles, weights = stage_profiles(data, embeddings, stage, weights)
     liked, heldout = split_targets(targets, SEED)
-    return {b: evaluate(profiles, histories, liked, heldout, b) for b in betas}
+    scores = {b: evaluate(profiles, histories, liked, heldout, b) for b in betas}
+    return scores, weights
 
 
 def table(scores):
@@ -113,12 +120,14 @@ if __name__ == "__main__":
                           min_val_targets=P.MIN_VAL_TARGETS, seed=SEED)
     embeddings = ev.load_cnn(data.items)
 
-    val = table(run(data, embeddings, "val", BETAS))
+    val_scores, weights = run(data, embeddings, "val", BETAS)
+    val = table(val_scores)
     print("Validation stage (choose beta here):\n", val.to_string(index=False))
     best = float(val.loc[val[val.beta > 0]["NDCG@10"].idxmax(), "beta"])
     print(f"\nBest beta on validation: {best}")
 
-    test = table(run(data, embeddings, "test", (0.0, best, P.BETA_PAIRS, P.BETA)))
+    test_scores, _ = run(data, embeddings, "test", (0.0, best, P.BETA_PAIRS, P.BETA), weights)
+    test = table(test_scores)
     print("\nTest stage (reported once):\n", test.drop_duplicates("beta").to_string(index=False))
     out = ROOT / "rlhf" / "pairwise_beta_tuning.csv"
     pd.concat([val.assign(stage="val"), test.assign(stage="test")]).to_csv(out, index=False)

@@ -1,4 +1,4 @@
-"""Leakage-aware CNN, LSTM, and feedback-reward music recommendation."""
+"""Leakage-aware CF, CNN, LSTM, and feedback-reward music recommendation."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
+from collaborative_filtering.cf_model import cf_fit
 from evaluation import eval_lib as ev
 
 
@@ -385,7 +386,7 @@ def _tune_weights(
     matrices: dict[str, np.ndarray],
     histories: list[list[int]],
     targets: list[set[int]],
-    step: float = 0.1,
+    step: float = 0.05,
 ) -> tuple[dict[str, float], pd.DataFrame]:
     names = list(matrices)
     rows = []
@@ -450,10 +451,19 @@ def run_experiment(
     max_len: int = 50,
     batch_size: int = 256,
     seed: int = 42,
+    weight_step: float = 0.05,
 ) -> dict:
     """Tune on disjoint validation subsets, refit on train+validation, and test once."""
+    if (
+        not np.isfinite(weight_step)
+        or not 0 < weight_step <= 1
+        or not np.isclose(1 / weight_step, round(1 / weight_step))
+    ):
+        raise ValueError("weight_step must divide 1, for example 0.05 or 0.1.")
+
     embeddings = ev.load_cnn(data.items)
     fits: dict[str, Callable] = {
+        "CF": cf_fit,
         "CNN": ev.audio_fit(embeddings),
         "LSTM": lambda histories, n_items: lstm_fit(
             histories,
@@ -470,7 +480,9 @@ def run_experiment(
     val_histories, _ = data.stage("val")
     val_matrices = ev.component_matrices(fits, data, "val")
     weight_targets, feedback_targets, beta_targets = _partition_validation(data.val, seed)
-    weights, weight_grid = _tune_weights(val_matrices, val_histories, weight_targets)
+    weights, weight_grid = _tune_weights(
+        val_matrices, val_histories, weight_targets, step=weight_step
+    )
     val_base = sum(weights[name] * val_matrices[name] for name in weights)
     val_features = _feature_tensor(val_matrices, val_histories, data.n_items)
     beta, beta_grid = _tune_beta(
@@ -502,8 +514,8 @@ def run_experiment(
         name: ev.evaluate_scores(matrix, test_histories, test_targets)
         for name, matrix in test_matrices.items()
     }
-    results["CNN + LSTM"] = ev.evaluate_scores(test_base, test_histories, test_targets)
-    results["CNN + LSTM + RLHF"] = ev.evaluate_scores(
+    results["CF + CNN + LSTM"] = ev.evaluate_scores(test_base, test_histories, test_targets)
+    results["CF + CNN + LSTM + RLHF"] = ev.evaluate_scores(
         test_scores, test_histories, test_targets
     )
     summary = pd.DataFrame({name: result.summary for name, result in results.items()}).T
@@ -597,13 +609,16 @@ def recommend_from_seeds(
 ) -> list[dict]:
     """Recommend seed neighbors; multiple queries form an oldest-to-newest history.
 
-    Histories use the last five songs with linearly increasing recency weights.
-    The most recent matched song supplies the genre, language, and year filters.
+    CF scores use in-catalog seeds to find similar listening histories. CNN
+    scores give the first track 60% of the sequence weight; later tracks share
+    the remaining 40% with increasing recency weights. LSTM scores blend the
+    first-track score with a score from the complete ordered history. The most
+    recent matched song supplies filters.
     """
     if n_recommendations < 1 or year_window < 0:
         raise ValueError("n_recommendations must be positive and year_window non-negative")
-    if not any(weights.get(name, 0) > 0 for name in ("CNN", "LSTM")):
-        raise ValueError("At least one CNN or LSTM component weight must be positive")
+    if not any(weights.get(name, 0) > 0 for name in ("CF", "CNN", "LSTM")):
+        raise ValueError("At least one CF, CNN, or LSTM component weight must be positive")
 
     history_mode = len(queries) > 1
     history_queries = queries[-5:] if history_mode else queries
@@ -741,6 +756,11 @@ def recommend_from_seeds(
         track_id: data.n_items + index for index, track_id in enumerate(extra_ids)
     }
     test_histories, _ = data.stage("test")
+    cf_scorer = (
+        cf_fit(test_histories, data.n_items)
+        if weights.get("CF", 0) > 0
+        else None
+    )
     scorer = lstm_fit(
         test_histories,
         data.n_items,
@@ -757,8 +777,10 @@ def recommend_from_seeds(
     item_index = {track_id: index for index, track_id in enumerate(data.items)}
     candidate_metadata = catalog.set_index("id").reindex(data.items)
 
+    initial_track_weight = 0.6
     for result_index, matches, latest_match in usable_groups:
-        seed_scores = []
+        input_history = []
+        cnn_scores = []
         for match in matches:
             track_id = str(match["id"])
             if track_id in item_index:
@@ -769,21 +791,45 @@ def recommend_from_seeds(
                 query_embedding = extra_embeddings[extra_item_index[track_id] - data.n_items]
 
             query_norm = np.linalg.norm(query_embedding) + 1e-9
-            cnn_scores = normalized_candidates @ (query_embedding / query_norm)
-            lstm_scores = scorer([input_item])
-            combined = np.zeros(data.n_items, dtype=np.float32)
-            for name, component_scores in (("CNN", cnn_scores), ("LSTM", lstm_scores)):
-                weight = weights.get(name, 0)
-                if weight > 0:
-                    normalized = ev._minmax_rows(
-                        np.asarray(component_scores, dtype=np.float32)[None]
-                    )[0]
-                    combined += weight * normalized
-            seed_scores.append(combined)
+            cnn_scores.append(normalized_candidates @ (query_embedding / query_norm))
+            input_history.append(input_item)
 
-        order_weights = np.arange(1, len(seed_scores) + 1, dtype=np.float32)
-        order_weights /= order_weights.sum()
-        combined = np.average(np.stack(seed_scores), axis=0, weights=order_weights)
+        if len(input_history) == 1:
+            context_weights = np.ones(1, dtype=np.float32)
+        else:
+            context_weights = np.empty(len(input_history), dtype=np.float32)
+            context_weights[0] = initial_track_weight
+            later_weights = np.arange(1, len(input_history), dtype=np.float32)
+            context_weights[1:] = (
+                (1 - initial_track_weight) * later_weights / later_weights.sum()
+            )
+
+        normalized_cnn_scores = [
+            ev._minmax_rows(np.asarray(scores, dtype=np.float32)[None])[0]
+            for scores in cnn_scores
+        ]
+        combined = weights.get("CNN", 0) * np.average(
+            np.stack(normalized_cnn_scores), axis=0, weights=context_weights
+        )
+        if cf_scorer is not None:
+            cf_history = [item for item in input_history if item < data.n_items]
+            cf_scores = np.asarray(cf_scorer(cf_history), dtype=np.float32)
+            combined += weights["CF"] * ev._minmax_rows(cf_scores[None])[0]
+        if weights.get("LSTM", 0) > 0:
+            initial_lstm_scores = ev._minmax_rows(
+                np.asarray(scorer(input_history[:1]), dtype=np.float32)[None]
+            )[0]
+            if len(input_history) > 1:
+                session_lstm_scores = ev._minmax_rows(
+                    np.asarray(scorer(input_history), dtype=np.float32)[None]
+                )[0]
+                lstm_scores = (
+                    initial_track_weight * initial_lstm_scores
+                    + (1 - initial_track_weight) * session_lstm_scores
+                )
+            else:
+                lstm_scores = initial_lstm_scores
+            combined += weights["LSTM"] * lstm_scores
 
         match = latest_match
         source_artist = _normalize_name(str(match["artist"]))

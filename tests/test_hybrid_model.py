@@ -11,6 +11,24 @@ from hybrid_model import build_dataset_from_events, build_lstm_examples, recomme
 
 
 class HybridModelTests(unittest.TestCase):
+    def test_weight_tuning_uses_five_percent_validation_steps(self):
+        cnn_scores = np.zeros((1, 11), dtype=np.float32)
+        lstm_scores = np.zeros((1, 11), dtype=np.float32)
+        cnn_scores[0, 1] = 1.0
+        lstm_scores[0, 2] = 1.0
+        weights, grid = hybrid_model._tune_weights(
+            {
+                "CNN": cnn_scores,
+                "LSTM": lstm_scores,
+            },
+            histories=[[0]],
+            targets=[{1}],
+        )
+
+        self.assertEqual(len(grid), 21)
+        self.assertGreaterEqual(weights["CNN"], 0.5)
+        self.assertAlmostEqual(sum(weights.values()), 1.0)
+
     def test_temporal_splits_and_catalog_use_training_events_only(self):
         sequences = {
             "u0": [f"s{i:02}" for i in range(40)] + ["future_only"],
@@ -107,7 +125,7 @@ class HybridModelTests(unittest.TestCase):
         self.assertEqual(results[0]["status"], "ok")
         self.assertEqual(results[0]["recommendations"][0]["song"], "Candidate Song")
 
-    def test_multiple_seeds_use_recency_weighted_scores_and_latest_genre(self):
+    def test_multiple_seeds_emphasize_first_track_and_score_ordered_history(self):
         data = hybrid_model.ev.Dataset(
             items=["candidate-a", "candidate-b"],
             users=["user"],
@@ -151,15 +169,19 @@ class HybridModelTests(unittest.TestCase):
             np.save(cnn_dir / "full_catalog_embedding_ids.npy", np.array(embedding_ids))
             np.save(
                 cnn_dir / "full_catalog_embeddings.npy",
-                np.eye(len(embedding_ids), 2, dtype=np.float32),
+                np.array(
+                    [[1.0, 0.0], [0.0, 1.0]]
+                    + [[1.0, 0.0]] * 3
+                    + [[0.0, 1.0]] * 2,
+                    dtype=np.float32,
+                ),
             )
 
+            scored_histories = []
+
             def score_seed(history):
-                seed_index = history[0] - data.n_items
-                return np.array(
-                    [1.0, 0.0] if seed_index < 3 else [0.0, 1.0],
-                    dtype=np.float32,
-                )
+                scored_histories.append(history)
+                return np.array([1.0, 0.0] if len(history) == 1 else [0.0, 1.0])
 
             with (
                 patch.object(hybrid_model.ev, "CNN_DIR", cnn_dir),
@@ -172,7 +194,7 @@ class HybridModelTests(unittest.TestCase):
                         (f"Seed Song {index}", f"Seed Artist {index}")
                         for index in range(5)
                     ],
-                    {"CNN": 0.0, "LSTM": 1.0},
+                    {"CNN": 0.5, "LSTM": 0.5},
                     n_recommendations=1,
                 )
 
@@ -180,7 +202,20 @@ class HybridModelTests(unittest.TestCase):
         self.assertEqual(results[0]["status"], "ok")
         self.assertEqual(len(results[0]["matched_tracks"]), 5)
         self.assertEqual(results[0]["primary_genre"], "rock")
-        self.assertEqual(results[0]["recommendations"][0]["song"], "Candidate B")
+        self.assertEqual(results[0]["recommendations"][0]["song"], "Candidate A")
+        self.assertEqual(
+            scored_histories,
+            [
+                [data.n_items],
+                [
+                    data.n_items,
+                    data.n_items + 1,
+                    data.n_items + 2,
+                    data.n_items + 3,
+                    data.n_items + 4,
+                ],
+            ],
+        )
 
 
 if __name__ == "__main__":

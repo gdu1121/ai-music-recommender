@@ -1,8 +1,9 @@
 """Personalised recommendations for the demo, built on the team's hybrid_model.py.
 
 Same protocol as HybridSystem.ipynb: Music4All listening history (800 users, 5,000 train-selected
-songs, seed 42), CNN audio embeddings, and a next-song LSTM initialised with the CNN vectors, fit on
-train + validation histories.
+songs, seed 42), user-KNN collaborative filtering, CNN audio embeddings, and a next-song LSTM
+initialised with the CNN vectors. Component weights are tuned on validation histories; scorers are
+then fit on train + validation histories.
 
 Two kinds of feedback re-rank the blended scores:
 - "like":     the team's pointwise reward model (hybrid_model.feedback_rerank): liked songs are positives,
@@ -25,12 +26,8 @@ from rlhf import rlhf_lib as R
 SEED, N_USERS, N_ITEMS, MIN_UNIQUE, MIN_VAL_TARGETS = 42, 800, 5000, 30, 3
 LSTM_EPOCHS, MAX_LEN = 3, 50
 
-# Validation-tuned values printed by run_experiment in HybridSystem.ipynb.
-# The tuned blend is LSTM only (CNN weight 0); the CNN still feeds the feedback reward models.
-WEIGHTS = {"CNN": 0.0, "LSTM": 1.0}
-BETA = 0.5          # feedback strength for "like", tuned on validation users in HybridSystem.ipynb
-BETA_PAIRS = 0.02   # for "A or B?": best of (0, .02, .05, .1, .2, .5, 1) on validation users, see
-                    # rlhf/tune_pairwise_beta.py. Above 0.2 it hurt ranking quality on validation users.
+BETA = 0.5          # initial feedback strength; recalibrate after changing the component blend
+BETA_PAIRS = 0.02   # initial A/B strength; recalibrate with rlhf/tune_pairwise_beta.py
 POOL_SIZE = 100     # pairwise features are z-scored over the top-POOL_SIZE candidates
 SHOW = 30           # A/B questions are drawn from the current top-SHOW songs
 C = 0.1             # reward-model regularisation, as in rlhf_lib
@@ -42,6 +39,7 @@ class Model:
     ids: list[str]              # Music4All track id per item (audio file name)
     scorers: dict               # component name -> scorer(history) -> (n_items,)
     histories: list[list[int]]  # train + validation histories (popularity feature)
+    weights: dict[str, float]   # validation-tuned CF/CNN/LSTM blend weights
 
     @property
     def n_items(self) -> int:
@@ -55,14 +53,26 @@ def load_model() -> Model:
     )
     embeddings = ev.load_cnn(data.items)
     histories, _ = data.stage("test")
-    scorers = {
-        "CNN": ev.audio_fit(embeddings)(histories, data.n_items),
-        "LSTM": H.lstm_fit(
-            histories, data.n_items, max_len=MAX_LEN, epochs=LSTM_EPOCHS, seed=SEED,
+    fits = {
+        "CF": H.cf_fit,
+        "CNN": ev.audio_fit(embeddings),
+        "LSTM": lambda user_histories, n_items: H.lstm_fit(
+            user_histories, n_items, max_len=MAX_LEN, epochs=LSTM_EPOCHS, seed=SEED,
             embedding_dim=embeddings.shape[1], item_embeddings=embeddings,
         ),
     }
-    return Model(H.load_track_names(data.items), list(data.items), scorers, histories)
+    val_histories, _ = data.stage("val")
+    val_matrices = ev.component_matrices(fits, data, "val")
+    weight_targets, _, _ = H._partition_validation(data.val, SEED)
+    weights, _ = H._tune_weights(val_matrices, val_histories, weight_targets)
+    scorers = {name: fit(histories, data.n_items) for name, fit in fits.items()}
+    return Model(
+        H.load_track_names(data.items),
+        list(data.items),
+        scorers,
+        histories,
+        weights,
+    )
 
 
 @dataclass
@@ -81,7 +91,7 @@ def build_profile(model: Model, picks: list[int]) -> Profile:
         for name, scorer in model.scorers.items()
     }
     base = np.zeros(model.n_items, dtype=np.float32)
-    for name, weight in WEIGHTS.items():
+    for name, weight in model.weights.items():
         if weight > 0:
             base += weight * comps[name]
     base[picks] = -np.inf

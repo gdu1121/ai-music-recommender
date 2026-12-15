@@ -12,7 +12,7 @@ from hybrid_model import DEFAULT_HISTORY, load_dataset, recommend_from_seeds
 
 
 Track = tuple[str, str | None]
-DEFAULT_WEIGHTS = {"CNN": 0.5, "LSTM": 0.5}
+DEFAULT_WEIGHTS = {"CF": 1 / 3, "CNN": 1 / 3, "LSTM": 1 / 3}
 
 
 class RecentPlayback:
