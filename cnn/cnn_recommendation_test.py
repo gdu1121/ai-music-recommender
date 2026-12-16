@@ -10,8 +10,8 @@ from tensorflow.keras import layers, models
 from tensorflow.keras.callbacks import EarlyStopping
 
 
-ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = ROOT / "music4all" / "music4all"
+ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR = ROOT / "datasets" / "music4all"  # see README for how to download
 AUDIT_PATH = Path(__file__).resolve().with_name("music4all_duplicate_audio_audit.csv")
 TARGET_ID = "cdU4raLxkAChxEE4"
 YEAR_WINDOW = 10

@@ -1,7 +1,8 @@
 import re, numpy as np, pandas as pd, matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-R='/home/balls/Documents/class-assignments/cs49394/ai-music-recommender/'
+from pathlib import Path
+R=str(Path(__file__).resolve().parent)+'/'
 BG='#FAFAFA'; INK='#1F1F1F'; GREY='#9AA0A6'; BLUE='#2E75B6'; ORANGE='#E4572E'; GREEN='#5FA052'; PINK='#D9649A'
 plt.rcParams.update({'font.family':'DejaVu Sans','font.size':11,'axes.edgecolor':'#888','axes.labelcolor':INK,'xtick.color':INK,'ytick.color':INK,'figure.facecolor':BG,'axes.facecolor':BG,'hatch.linewidth':0.8})
 def pm(x): m,s=x.split('±'); return float(m),float(s)

@@ -58,7 +58,7 @@ def recommend(song_id: str, top_n: int):
 def load_model() -> P.Model:
     m = P.load_model()
     id_to_name = {}
-    for csv_file in list(ROOT.rglob("id_information.csv")) + list(ROOT.rglob("processed_music_data.csv")):
+    for csv_file in [ROOT / "datasets" / "music4all" / "id_information.csv", ROOT / "cnn" / "processed_music_data.csv"]:
         sep = "\t" if csv_file.name == "id_information.csv" else ","
         meta = pd.read_csv(csv_file, sep=sep, usecols=["id", "artist", "song"]).dropna(subset=["id", "song"])
         for r in meta.itertuples(index=False):
@@ -113,7 +113,7 @@ def _score_cnn(history: list[int], cnn_emb: np.ndarray | None, n_items: int) -> 
 @st.cache_resource(show_spinner="Fitting CF, LSTM & CNN...")
 def load_cf_lstm_models():
     id_to_name = {}
-    for csv_file in list(ROOT.rglob("id_information.csv")) + list(ROOT.rglob("processed_music_data.csv")):
+    for csv_file in [ROOT / "datasets" / "music4all" / "id_information.csv", ROOT / "cnn" / "processed_music_data.csv"]:
         sep = "\t" if csv_file.name == "id_information.csv" else ","
         meta = pd.read_csv(csv_file, sep=sep, usecols=["id", "artist", "song"]).dropna(subset=["id", "song"])
         for r in meta.itertuples(index=False):
