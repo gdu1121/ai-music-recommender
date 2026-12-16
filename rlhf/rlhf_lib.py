@@ -275,19 +275,26 @@ def _fit(kind: str, X_pairs: list, y_points: list, phi: np.ndarray, C: float) ->
 def simulate_user(p: UserProblem, condition: str, beta: float, rng: np.random.Generator,
                   rounds: int = 16, per_round: int = 5, show: int = 30,
                   gamma: float = 3.0, flip: float = 0.1, C: float = 0.1,
-                  net: RewardNet | None = None) -> tuple[np.ndarray, float]:
+                  net: RewardNet | None = None, policy_factory=None) -> tuple[np.ndarray, float]:
     """Interactive feedback loop for one simulated user.
 
     Returns (NDCG@10 on the held-out half after each round, index 0 = before any feedback;
     reward-model AUC for liked vs. other songs at the end, nan if nothing was learned).
     `net` switches the reward head from linear-in-phi to the pretrained neural features.
+    `policy_factory(base, F)` (e.g. `policy_gradient.PGConfig(...).make`) replaces the fixed re-ranking
+    rule `base + beta * F @ w` with a policy trained by policy gradient against the reward model;
+    `beta` is then unused.
     """
     F = p.phi if net is None else net.features(p.phi)
     w = np.zeros(F.shape[1])
     pairs, points, seen = [], [], set()
     curve = []
 
+    policy = policy_factory(p.base, F) if policy_factory else None
+
     def order() -> np.ndarray:
+        if policy is not None:
+            return np.argsort(-policy.score(), kind="stable")
         return np.argsort(-(p.base + beta * (F @ w)), kind="stable")
 
     for r in range(rounds + 1):
@@ -317,12 +324,14 @@ def simulate_user(p: UserProblem, condition: str, beta: float, rng: np.random.Ge
                 a_wins = rng.random() < 1 / (1 + np.exp(-gamma * du))
                 pairs.append((a, b) if a_wins else (b, a))
         w = _fit("pointwise" if condition == "pointwise" else "pairwise", pairs, points, F, C)
+        if policy is not None:
+            policy.improve(w, rng)
 
     liked, other = p.util > 0, p.util == 0
     if not np.any(w) or not liked.any() or not other.any():
         auc = np.nan
     else:
-        reward = F @ w
+        reward = F @ w if policy is None else policy.score()
         auc = float((reward[liked][:, None] > reward[other][None, :]).mean())
     return np.array(curve), auc
 
